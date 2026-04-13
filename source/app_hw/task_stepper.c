@@ -55,6 +55,7 @@ static TimerHandle_t stepper_timer = NULL;
 
 /* Stepper runtime state (touched by timer + task) */
 static volatile int32_t g_steps_remaining = 0;
+static volatile int32_t g_current_position = 0;       /* 0 = center */
 static volatile uint8_t g_dir = 1;            /* 1=fw, 0=rev */
 static volatile uint8_t g_enabled = 0;        /* outputs enabled */
 static volatile uint8_t g_sleeping = 0;       /* sleeping */
@@ -130,7 +131,24 @@ static void timer_callback_stepper(TimerHandle_t xTimer)
     /* Count a step on rising edge only */
     if (g_step_pin_state == 1u)
     {
-        g_steps_remaining--;
+        /* Track absolute position (1=fw/right, 0=rev/left) */
+        if (g_dir == 1) {
+            g_current_position++;
+        } else {
+            g_current_position--;
+        }
+
+        /* Check software bounds (-25 left, +25 right) */
+        if (g_dir == 1 && g_current_position >= 25) {
+            g_steps_remaining = 0;
+            g_current_position = 25;
+        } else if (g_dir == 0 && g_current_position <= -25) {
+            g_steps_remaining = 0;
+            g_current_position = -25;
+        } else {
+            g_steps_remaining--;
+        }
+
         if (g_steps_remaining <= 0)
         {
             /* Ensure STEP goes low at end */
@@ -202,17 +220,30 @@ static void task_stepper(void *param)
 
                 g_steps_remaining = (msg.steps > 0) ? msg.steps : 0;
 
-                /* Set timer tick = half-period so STEP toggles high/low */
-                uint32_t per = clamp_period_ms(msg.period_ms);
-                TickType_t half = pdMS_TO_TICKS((per + 1u) / 2u);
-                if (half == 0) half = 1;
+                /* Pre-check software bounds: don't move if we are already at or past the limit */
+                if (msg.dir == 1 && g_current_position >= 25) {
+                    g_steps_remaining = 0;
+                } else if (msg.dir == 0 && g_current_position <= -25) {
+                    g_steps_remaining = 0;
+                }
 
-                /* Ensure STEP low at start */
-                g_step_pin_state = STEPPER_STEP_PIN_IDLE;
-                cyhal_gpio_write(PIN_STEP, g_step_pin_state);
+                if (g_steps_remaining > 0) {
+                    /* Set timer tick = half-period so STEP toggles high/low */
+                    uint32_t per = clamp_period_ms(msg.period_ms);
+                    TickType_t half = pdMS_TO_TICKS((per + 1u) / 2u);
+                    if (half == 0) half = 1;
 
-                (void)xTimerChangePeriod(stepper_timer, half, portMAX_DELAY);
-                (void)xTimerStart(stepper_timer, portMAX_DELAY);
+                    /* Ensure STEP low at start */
+                    g_step_pin_state = STEPPER_STEP_PIN_IDLE;
+                    cyhal_gpio_write(PIN_STEP, g_step_pin_state);
+
+                    (void)xTimerChangePeriod(stepper_timer, half, portMAX_DELAY);
+                    (void)xTimerStart(stepper_timer, portMAX_DELAY);
+                } else {
+                    /* Immediately ensure STEP is low without starting timer */
+                    g_step_pin_state = STEPPER_STEP_PIN_IDLE;
+                    cyhal_gpio_write(PIN_STEP, g_step_pin_state);
+                }
             }
             break;
 
@@ -293,12 +324,13 @@ static BaseType_t cli_handler_stepper(char *pcWriteBuffer,
             (g_mode == STEPPER_MODE_QUARTER) ? "quarter" : "eighth";
 
         snprintf(pcWriteBuffer, xWriteBufferLen,
-                 "enabled=%u sleep=%u dir=%s remaining=%ld mode=%s\r\n",
+                 "enabled=%u sleep=%u dir=%s remaining=%ld mode=%s pos=%ld\r\n",
                  (unsigned)g_enabled,
                  (unsigned)g_sleeping,
                  g_dir ? "fw" : "rev",
                  (long)g_steps_remaining,
-                 mode_str);
+                 mode_str,
+                 (long)g_current_position);
         return pdFALSE;
     }
 
@@ -421,6 +453,7 @@ void task_stepper_init(void)
     g_sleeping = 1;
     g_dir = 1;
     g_steps_remaining = 0;
+    g_current_position = 0; /* Centered */
     g_mode = STEPPER_MODE_FULL_100;
 
     /* Create queue */
