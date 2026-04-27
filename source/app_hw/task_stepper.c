@@ -23,6 +23,7 @@
 //
 
 #include "task_stepper.h"
+#include "task_steer_pot.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -219,6 +220,14 @@ static void task_stepper(void *param)
                 drv8428_apply_dir(msg.dir);
 
                 g_steps_remaining = (msg.steps > 0) ? msg.steps : 0;
+
+                if (steer_pot_limits_enabled()) {
+                    if (msg.dir == 0 && steer_pot_at_min()) {
+                        g_steps_remaining = 0;
+                    } else if (msg.dir == 1 && steer_pot_at_max()) {
+                        g_steps_remaining = 0;
+                    }
+                }
 
                 /* Pre-check software bounds: don't move if we are already at or past the limit */
                 if (msg.dir == 1 && g_current_position >= 25) {

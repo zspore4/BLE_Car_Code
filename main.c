@@ -13,6 +13,7 @@
 #include "source/app_hw/task_spin_dc_motor.h"
 #include "source/app_hw/task_stepper.h"
 #include "source/channel_select.h"
+#include "source/app_hw/task_steer_pot.h"
 #include "source/app_hw/task_aux.h"
 #include "source/app_hw/task_car.h"
 #include "source/app_hw/ble_car.h"
@@ -34,6 +35,7 @@ int main(void)
 
     task_blink_init();
     task_spin_dc_motor_init();
+    task_steer_pot_init();
     task_stepper_init();
     task_tof_init();
     task_aux_init();
