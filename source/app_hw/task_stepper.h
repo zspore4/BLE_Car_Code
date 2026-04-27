@@ -12,10 +12,10 @@
 #define PIN_M0          MOD_0_PIN_IO_0
 #define PIN_M1          MOD_0_PIN_IO_1
 
-#define PIN_STEP        MOD_0_PIN_SPI_MOSI
-#define PIN_DIR         MOD_0_PIN_SPI_MISO
-#define PIN_EN_N        MOD_0_PIN_SPI_CS_N         /* DRV8428 EN/ (active-low enable) */
-#define PIN_SLEEP_N     MOD_0_PIN_SPI_SCLK         /* DRV8428 SLEEP (active-low sleep) */
+#define PIN_STEP        P10_0
+#define PIN_DIR         P10_1
+#define PIN_EN_N        P10_3         /* DRV8428 EN/ (active-low enable) */
+#define PIN_SLEEP_N     P10_2         /* DRV8428 SLEEP (active-low sleep) */
 
 /* Message types sent to the stepper task */
 typedef enum

@@ -18,8 +18,8 @@
 #include <stddef.h>
 
 /* Adjust these to free GPIOs on your board */
-#define PIN_CH0   P10_0
-#define PIN_CH1   P10_1
+#define PIN_CH0   P0_4
+#define PIN_CH1   P0_5
 
 /**
  * @brief Initialize channel select GPIO pins with pull-downs.

@@ -10,9 +10,9 @@
 #include <stdbool.h>
 
 /* Output pins — adjust to free GPIOs */
-#define PIN_AUX_HEADLIGHTS   P5_6
-#define PIN_AUX_HORN         P6_7
-#define PIN_AUX_BRAKE_LIGHT  P6_0
+#define PIN_AUX_HEADLIGHTS   P9_2
+#define PIN_AUX_HORN         P9_6
+#define PIN_AUX_BRAKE_LIGHT  P9_3
 
 typedef enum {
     AUX_HEADLIGHTS  = 0,

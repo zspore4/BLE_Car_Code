@@ -4,8 +4,8 @@
 #include "main.h"
 #include "ece453_pins.h"
 
-#define PIN_TOF_XSHUT MOD_0_PIN_IO_0
-#define PIN_TOF_GPIO1 MOD_0_PIN_IO_1
+#define PIN_TOF_XSHUT P9_4
+#define PIN_TOF_GPIO1 P9_5
 
 // Datasheet shows 0x52/0x53 as 8-bit address, but HAL wants the 7-bit version
 #define VL53L3CX_I2C_ADDR_7BIT (0x52 >> 1)
