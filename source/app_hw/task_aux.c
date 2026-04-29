@@ -47,7 +47,7 @@ void task_aux_init(void)
     uint32_t period_ns = 1000000000u / HORN_PWM_FREQ_HZ;
     rslt = cyhal_pwm_set_period(&s_horn_pwm, period_ns, 0);
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
-    cyhal_pwm_set_duty_cycle(&s_horn_pwm, HORN_PWM_DUTY_PCT, 100);
+    cyhal_pwm_set_duty_cycle(&s_horn_pwm, HORN_PWM_DUTY_PCT, HORN_PWM_FREQ_HZ);
     cyhal_pwm_stop(&s_horn_pwm);
 
     for (int i = 0; i < 3; i++) {
