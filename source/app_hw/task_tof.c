@@ -101,6 +101,7 @@ static void task_tof(void *param)
       status = VL53LX_GetMeasurementDataReady(&dev, &ready);
       if (status != VL53LX_ERROR_NONE)
       {
+        task_print_error("[TOF] GetMeasurementDataReady failed: %d", status);
         response.status = TOF_STATUS_ERR;
         response.distance_mm = 0;
         xQueueSendToBack(q_tof_rsp, &response, portMAX_DELAY);
@@ -111,20 +112,39 @@ static void task_tof(void *param)
         status = VL53LX_GetMultiRangingData(&dev, &data);
         if (status != VL53LX_ERROR_NONE)
         {
+          task_print_error("[TOF] GetMultiRangingData failed: %d", status);
           response.status = TOF_STATUS_ERR;
           response.distance_mm = 0;
         }
         else
         {
           response.status = TOF_STATUS_OK;
-          response.distance_mm = data.RangeData[0].RangeMilliMeter;
-          VL53LX_ClearInterruptAndStartMeasurement(&dev);
+          
+          if (data.RangeData[0].RangeStatus == 0) {
+              response.distance_mm = data.RangeData[0].RangeMilliMeter;
+          } else {
+              /* Reading is invalid (e.g. out of range, tape on sensor, phase fail).
+               * Return a very large distance so we don't accidentally trigger the brake. */
+              response.distance_mm = 9999; 
+          }
+          
+          /* Only log if StreamCount == 0 (first read) to see if it's spuriously triggering */
+          if (data.StreamCount == 0) {
+              task_print_info("[TOF] First read success. RangeStatus=%d, dist=%u", 
+                              data.RangeData[0].RangeStatus, response.distance_mm);
+          }
+          
+          status = VL53LX_ClearInterruptAndStartMeasurement(&dev);
+          if (status != VL53LX_ERROR_NONE) {
+              task_print_error("[TOF] ClearInterrupt failed: %d", status);
+          }
         }
         xQueueSendToBack(q_tof_rsp, &response, portMAX_DELAY);
       }
       else
       {
         /* Sensor not ready yet — return error so caller doesn't block */
+        // task_print_warning("[TOF] Data not ready"); /* Commented out to prevent spam */
         response.status = TOF_STATUS_ERR;
         response.distance_mm = 0;
         xQueueSendToBack(q_tof_rsp, &response, portMAX_DELAY);
@@ -283,17 +303,10 @@ void task_tof_init(void)
 {
   cy_rslt_t rslt;
 
-  // Be sure the appropriate module site and xshut pin are set
-  tof_module_site = MODULE_SITE_1;
+  // Hardcoded based on schematic
+  dev.pin_scl = P9_0;
+  dev.pin_sda = P9_1;
   dev.pin_xshut = P9_4;
-
-  // get the appropriate i2c pins
-  rslt = get_i2c_pins(tof_module_site, &dev.pin_sda, &dev.pin_scl);
-  if (rslt != CY_RSLT_SUCCESS) {
-    task_print_warning("[TOF] get_i2c_pins failed — sensor not available");
-    tof_sensor_available = false;
-    goto tof_create_task;
-  }
 
   // initialize everything in the sensor
   VL53LX_Error status;
@@ -301,7 +314,7 @@ void task_tof_init(void)
     &dev,
     0x29,           // I2C slave address for VL53L4CX (7-bit address)
     0,              // comms_type (not used in this example)
-    400             // comms_speed_khz (400 kHz I2C speed)
+    100             // comms_speed_khz (100 kHz I2C speed due to 10k pull-ups)
   );
   if (status != VL53LX_ERROR_NONE) {
     task_print_warning("[TOF] platform_init failed (%d) — sensor not available", status);
