@@ -9,6 +9,7 @@
 #include "task_console.h"
 
 static bool s_state[3] = { false, false, false };
+static bool s_aux_initialized = false;
 
 static const cyhal_gpio_t s_gpio_pins[2] = {
     PIN_AUX_HEADLIGHTS,
@@ -52,11 +53,13 @@ void task_aux_init(void)
     for (int i = 0; i < 3; i++) {
         s_state[i] = false;
     }
+    s_aux_initialized = true;
 }
 
 /*---------------------------------------------------------------------------*/
 void task_aux_set(aux_output_t output, bool on)
 {
+    if (!s_aux_initialized) return;
     if ((int)output >= 3) return;
     if (s_state[(int)output] == on) return;  /* no change — suppress print */
     s_state[(int)output] = on;

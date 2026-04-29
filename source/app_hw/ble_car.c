@@ -158,7 +158,11 @@ static wiced_bt_gatt_status_t gatt_car_callback(wiced_bt_gatt_evt_t event,
                         {
                             car_rx_packet_t car_rx;
                             car_rx.pkt = pkt;
-                            xQueueSendToBack(q_car_rx, &car_rx, 0);
+                            if (q_car_rx != NULL) {
+                                xQueueSendToBack(q_car_rx, &car_rx, 0);
+                            } else {
+                                // task_print_warning("[BLE-CAR] RX packet dropped: q_car_rx is NULL");
+                            }
                         }
                         else
                         {

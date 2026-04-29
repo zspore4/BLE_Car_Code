@@ -84,7 +84,9 @@ static void dispatch_drive_packet(const rc_packet_t *pkt)
         task_print_info("[CAR] ToF override: blocking forward drive");
         mc.mode = MOTOR_BRAKE;
         mc.duty_cycle = 0;
-        xQueueSendToBack(q_motor, &mc, portMAX_DELAY);
+        if (q_motor != NULL) {
+            xQueueSendToBack(q_motor, &mc, portMAX_DELAY);
+        }
         return;
     }
 
@@ -103,7 +105,9 @@ static void dispatch_drive_packet(const rc_packet_t *pkt)
     bool brake_on = (mc.mode == MOTOR_BRAKE || mc.mode == MOTOR_REVERSE);
     task_aux_set(AUX_BRAKE_LIGHT, brake_on);
 
-    xQueueSendToBack(q_motor, &mc, portMAX_DELAY);
+    if (q_motor != NULL) {
+        xQueueSendToBack(q_motor, &mc, portMAX_DELAY);
+    }
 }
 
 /*---------------------------------------------------------------------------*/
@@ -137,7 +141,9 @@ static void dispatch_steer_packet(const rc_packet_t *pkt)
         default:
             return;
     }
-    xQueueSendToBack(q_stepper, &sm, portMAX_DELAY);
+    if (q_stepper != NULL) {
+        xQueueSendToBack(q_stepper, &sm, portMAX_DELAY);
+    }
 }
 
 /*---------------------------------------------------------------------------*/
@@ -198,7 +204,7 @@ static void task_car(void *param)
         }
 
         /* Periodic ToF poll */
-        if ((xTaskGetTickCount() - last_tof_check) >= TOF_INTERVAL)
+        if (q_tof_req != NULL && q_tof_rsp != NULL && (xTaskGetTickCount() - last_tof_check) >= TOF_INTERVAL)
         {
             last_tof_check = xTaskGetTickCount();
             tof_req = TOF_READ;
@@ -219,7 +225,9 @@ static void task_car(void *param)
                             mc.mode       = MOTOR_BRAKE;
                             mc.duty_cycle = 0;
                             mc.source     = SRC_TOF;
-                            xQueueSendToBack(q_motor, &mc, portMAX_DELAY);
+                            if (q_motor != NULL) {
+                                xQueueSendToBack(q_motor, &mc, portMAX_DELAY);
+                            }
 
                             /* Brake lights on */
                             task_aux_set(AUX_BRAKE_LIGHT, true);
