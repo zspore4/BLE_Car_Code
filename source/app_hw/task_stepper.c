@@ -232,11 +232,12 @@ static void task_stepper(void *param)
                 }
                 drv8424_apply_enable(1);
 
-                /* Stop timer before changing parameters to avoid race conditions */
-                (void)xTimerStop(stepper_timer, portMAX_DELAY);
+                uint32_t per_ms = clamp_period_ms(msg.period_ms);
+                TickType_t new_half = pdMS_TO_TICKS((per_ms + 1u) / 2u);
+                if (new_half == 0) new_half = 1;
 
                 if (msg.type == STEPPER_CMD_MOVE_ABS) {
-                    /* Absolute move logic */
+                    /* Absolute move logic: calculate distance from current tracked position */
                     int32_t target = msg.steps;
                     int32_t delta = target - g_current_pos;
                     
@@ -247,27 +248,31 @@ static void task_stepper(void *param)
                         g_steps_remaining = (delta > 0) ? delta : -delta;
                     }
                 } else {
-                    /* Relative move logic */
+                    /* Relative move logic: ADD to current work instead of resetting it.
+                     * This makes frequent small bursts feel like one continuous move. */
                     g_dir = msg.dir;
-                    g_steps_remaining = (msg.steps > 0) ? msg.steps : 0;
+                    g_steps_remaining += msg.steps; 
                 }
 
                 drv8424_apply_dir(g_dir);
 
+                /* Only touch the timer if we actually have steps to do */
                 if (g_steps_remaining > 0) {
-                    /* Set timer tick = half-period so STEP toggles high/low */
-                    uint32_t per = clamp_period_ms(msg.period_ms);
-                    TickType_t half = pdMS_TO_TICKS((per + 1u) / 2u);
-                    if (half == 0) half = 1;
-
-                    /* Ensure STEP low at start */
-                    g_step_pin_state = STEPPER_STEP_PIN_IDLE;
-                    cyhal_gpio_write(PIN_STEP, g_step_pin_state);
-
-                    (void)xTimerChangePeriod(stepper_timer, half, portMAX_DELAY);
-                    (void)xTimerStart(stepper_timer, portMAX_DELAY);
+                    /* If timer is not running, or period changed, start/restart it.
+                     * Otherwise, just let the existing timer finish the new total steps. */
+                    if (xTimerIsTimerActive(stepper_timer) == pdFALSE || 
+                        xTimerGetPeriod(stepper_timer) != new_half) 
+                    {
+                        (void)xTimerStop(stepper_timer, portMAX_DELAY);
+                        g_step_pin_state = STEPPER_STEP_PIN_IDLE;
+                        cyhal_gpio_write(PIN_STEP, g_step_pin_state);
+                        
+                        (void)xTimerChangePeriod(stepper_timer, new_half, portMAX_DELAY);
+                        (void)xTimerStart(stepper_timer, portMAX_DELAY);
+                    }
                 } else {
-                    /* Immediately ensure STEP is low */
+                    /* Stop timer if we reached target immediately */
+                    (void)xTimerStop(stepper_timer, portMAX_DELAY);
                     g_step_pin_state = STEPPER_STEP_PIN_IDLE;
                     cyhal_gpio_write(PIN_STEP, g_step_pin_state);
                 }

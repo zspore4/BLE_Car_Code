@@ -19,6 +19,7 @@
 #include "task_console.h"
 #include "task_spin_dc_motor.h"
 #include "task_stepper.h"
+#include "task_steer_pot.h"
 #include "task_tof.h"
 #include "task_aux.h"
 #include "packet.h"
@@ -113,32 +114,18 @@ static void dispatch_drive_packet(const rc_packet_t *pkt)
 /*---------------------------------------------------------------------------*/
 static void dispatch_steer_packet(const rc_packet_t *pkt)
 {
-    stepper_msg_t sm;
-    memset(&sm, 0, sizeof(sm));
-
-    /* data0 now contains the signed angle (-90 to 90) */
+    /* data0 contains the signed angle (-90 to +90 deg) from the IMU */
     int8_t angle = (int8_t)pkt->data0;
 
-    #define STEPS_PER_DEG      6.666f
-    #define MAX_STEER_STEPS    600
-
-    int32_t target_steps = (int32_t)(angle * STEPS_PER_DEG);
-    
-    /* Hard cap to physical limits */
-    if (target_steps > MAX_STEER_STEPS)  target_steps = MAX_STEER_STEPS;
-    if (target_steps < -MAX_STEER_STEPS) target_steps = -MAX_STEER_STEPS;
-
-    sm.type      = STEPPER_CMD_MOVE_ABS;
-    sm.steps     = target_steps;
-    sm.period_ms = 2;
+    /* Hand the target to the closed-loop servo in task_steer_pot.
+     * The pot poll loop will drive the stepper to track this angle
+     * using potentiometer feedback — no open-loop step counting needed. */
+    steer_pot_set_target_angle(angle);
 
     if (pkt->flags == STEER_FLAG_CENTER || angle == 0) {
         task_print_info("[CAR] Steering to CENTER (Angle 0)");
     } else {
-        task_print_info("[CAR] Steering to Angle %d (ABS %ld steps)", (int)angle, (long)target_steps);
-    }
-    if (q_stepper != NULL) {
-        xQueueSendToBack(q_stepper, &sm, portMAX_DELAY);
+        task_print_info("[CAR] Steering to Angle %d deg", (int)angle);
     }
 }
 
