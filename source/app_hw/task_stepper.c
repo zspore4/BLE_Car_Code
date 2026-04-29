@@ -1,9 +1,15 @@
 /**
  * @file task_stepper.c
  * @author Zerind Spore
- * @brief DRV8428 Stepper Task + FreeRTOS CLI interface
+ * @brief DRV8424PWPR Stepper Task + FreeRTOS CLI interface
  *
- * Uses STEP/DIR + EN/ + SLEEP_N and M0/M1 for basic microstepping modes.
+ * Uses STEP/DIR + ENABLE (active-high) + nSLEEP (active-low) and M0/M1
+ * for microstepping modes up to 1/16 step via pure GPIO control.
+ *
+ * DRV8424PWPR pin behaviour (from datasheet Table 7-3 / Section 7.3):
+ *   ENABLE  : HIGH = outputs enabled,  LOW  = outputs disabled  (active-high)
+ *   nSLEEP  : HIGH = normal operation, LOW  = low-power sleep   (active-low)
+ *   nFAULT  : LOW  = fault present     (open-drain, not driven here)
  *
  * CLI examples:
  *   stepper on
@@ -12,12 +18,13 @@
  *   stepper wake
  *   stepper mode full
  *   stepper mode half
+ *   stepper mode sixteenth
  *   stepper fw <steps> <optional step rate>
  *   ex. stepper fw 200 5      <-- 200 steps, 5 ms period (200 Hz step rate)
  *   stepper rev <steps> <optional step rate>
  *   ex. stepper rev 100       <-- 100 steps, default period
  *   stepper stop
- *   stepper status            <-- prints current state (enabled/sleeping/dir/mode/steps remaining)    
+ *   stepper status            <-- prints current state (enabled/sleeping/dir/mode/steps remaining)
  */
 //
 //
@@ -44,9 +51,15 @@
 /******************************************************************************/
 #define STEPPER_QUEUE_LEN          (4u)
 #define STEPPER_DEFAULT_PERIOD_MS  (10u)   /* 10 ms per full step pulse cycle -> 100 steps/sec */
-#define STEPPER_MIN_PERIOD_MS      (2u)    /* soft limit*/
+#define STEPPER_MIN_PERIOD_MS      (2u)    /* soft limit */
 
 #define STEPPER_STEP_PIN_IDLE      (0u)
+
+/* nSLEEP wake-up time per DRV8424 datasheet: allow time for charge pump
+ * to stabilize after exiting sleep before enabling outputs or stepping.
+ * Use 2 ticks so that pdMS_TO_TICKS() guarantees at least one full
+ * millisecond regardless of where the call lands in the tick cycle. */
+#define DRV8424_NSLEEP_WAKEUP_MS   (2u)
 
 /******************************************************************************/
 // Globals
@@ -56,7 +69,6 @@ static TimerHandle_t stepper_timer = NULL;
 
 /* Stepper runtime state (touched by timer + task) */
 static volatile int32_t g_steps_remaining = 0;
-static volatile int32_t g_current_position = 0;       /* 0 = center */
 static volatile uint8_t g_dir = 1;            /* 1=fw, 0=rev */
 static volatile uint8_t g_enabled = 0;        /* outputs enabled */
 static volatile uint8_t g_sleeping = 0;       /* sleeping */
@@ -73,10 +85,10 @@ static BaseType_t cli_handler_stepper(char *pcWriteBuffer,
                                       size_t xWriteBufferLen,
                                       const char *pcCommandString);
 
-static void drv8428_apply_enable(uint8_t enable);
-static void drv8428_apply_sleep(uint8_t sleep);
-static void drv8428_apply_dir(uint8_t dir_fw);
-static void drv8428_apply_mode(stepper_mode_t mode);
+static void drv8424_apply_enable(uint8_t enable);
+static void drv8424_apply_sleep(uint8_t sleep);
+static void drv8424_apply_dir(uint8_t dir_fw);
+static void drv8424_apply_mode(stepper_mode_t mode);
 
 static uint32_t clamp_period_ms(uint32_t p);
 static int32_t parse_i32_param(const char *p, BaseType_t len, BaseType_t *ok);
@@ -132,23 +144,7 @@ static void timer_callback_stepper(TimerHandle_t xTimer)
     /* Count a step on rising edge only */
     if (g_step_pin_state == 1u)
     {
-        /* Track absolute position (1=fw/right, 0=rev/left) */
-        if (g_dir == 1) {
-            g_current_position++;
-        } else {
-            g_current_position--;
-        }
-
-        /* Check software bounds (-25 left, +25 right) */
-        if (g_dir == 1 && g_current_position >= 25) {
-            g_steps_remaining = 0;
-            g_current_position = 25;
-        } else if (g_dir == 0 && g_current_position <= -25) {
-            g_steps_remaining = 0;
-            g_current_position = -25;
-        } else {
-            g_steps_remaining--;
-        }
+        g_steps_remaining--;
 
         if (g_steps_remaining <= 0)
         {
@@ -182,23 +178,28 @@ static void task_stepper(void *param)
                 /* Disable outputs, stop motion */
                 g_steps_remaining = 0;
                 (void)xTimerStop(stepper_timer, portMAX_DELAY);
-                drv8428_apply_enable(0);
+                drv8424_apply_enable(0);
                 break;
 
             case STEPPER_CMD_ON:
-                drv8428_apply_sleep(0);   /* wake if needed */
-                drv8428_apply_enable(1);
+                drv8424_apply_sleep(0);   /* wake if needed */
+                /* Per DRV8424 datasheet: allow 1 ms for charge pump after waking */
+                vTaskDelay(pdMS_TO_TICKS(DRV8424_NSLEEP_WAKEUP_MS));
+                drv8424_apply_enable(1);
                 break;
 
             case STEPPER_CMD_SLEEP:
-                /* Put driver to sleep (also stops) */
+                /* Put driver to sleep (also stops motion) */
                 g_steps_remaining = 0;
                 (void)xTimerStop(stepper_timer, portMAX_DELAY);
-                drv8428_apply_sleep(1);
+                drv8424_apply_enable(0);  /* disable outputs before sleeping */
+                drv8424_apply_sleep(1);
                 break;
 
             case STEPPER_CMD_WAKE:
-                drv8428_apply_sleep(0);
+                drv8424_apply_sleep(0);
+                /* Allow charge pump to stabilize before caller issues motion */
+                vTaskDelay(pdMS_TO_TICKS(DRV8424_NSLEEP_WAKEUP_MS));
                 break;
 
             case STEPPER_CMD_STOP:
@@ -209,15 +210,21 @@ static void task_stepper(void *param)
                 break;
 
             case STEPPER_CMD_MODE:
-                drv8428_apply_mode(msg.mode);
+                drv8424_apply_mode(msg.mode);
                 break;
 
             case STEPPER_CMD_MOVE:
             {
-                /* Must be awake + enabled to move */
-                drv8428_apply_sleep(0);
-                drv8428_apply_enable(1);
-                drv8428_apply_dir(msg.dir);
+                /* Only wake (and wait for charge pump) if actually sleeping.
+                 * Skipping the delay when already awake avoids a needless
+                 * hiccup before every move command. */
+                if (g_sleeping)
+                {
+                    drv8424_apply_sleep(0);
+                    vTaskDelay(pdMS_TO_TICKS(DRV8424_NSLEEP_WAKEUP_MS));
+                }
+                drv8424_apply_enable(1);
+                drv8424_apply_dir(msg.dir);
 
                 g_steps_remaining = (msg.steps > 0) ? msg.steps : 0;
 
@@ -227,13 +234,6 @@ static void task_stepper(void *param)
                     } else if (msg.dir == 1 && steer_pot_at_max()) {
                         g_steps_remaining = 0;
                     }
-                }
-
-                /* Pre-check software bounds: don't move if we are already at or past the limit */
-                if (msg.dir == 1 && g_current_position >= 25) {
-                    g_steps_remaining = 0;
-                } else if (msg.dir == 0 && g_current_position <= -25) {
-                    g_steps_remaining = 0;
                 }
 
                 if (g_steps_remaining > 0) {
@@ -327,19 +327,19 @@ static BaseType_t cli_handler_stepper(char *pcWriteBuffer,
     {
         /* Read volatile state directly */
         const char *mode_str =
-            (g_mode == STEPPER_MODE_FULL_100) ? "full" :
-            (g_mode == STEPPER_MODE_HALF) ? "half" :
-            (g_mode == STEPPER_MODE_HALF_NC) ? "half_nc" :
-            (g_mode == STEPPER_MODE_QUARTER) ? "quarter" : "eighth";
+            (g_mode == STEPPER_MODE_FULL_100)  ? "full"      :
+            (g_mode == STEPPER_MODE_HALF)       ? "half"      :
+            (g_mode == STEPPER_MODE_HALF_NC)    ? "half_nc"   :
+            (g_mode == STEPPER_MODE_QUARTER)    ? "quarter"   :
+            (g_mode == STEPPER_MODE_EIGHTH)     ? "eighth"    : "sixteenth";
 
         snprintf(pcWriteBuffer, xWriteBufferLen,
-                 "enabled=%u sleep=%u dir=%s remaining=%ld mode=%s pos=%ld\r\n",
+                 "enabled=%u sleep=%u dir=%s remaining=%ld mode=%s\r\n",
                  (unsigned)g_enabled,
                  (unsigned)g_sleeping,
                  g_dir ? "fw" : "rev",
                  (long)g_steps_remaining,
-                 mode_str,
-                 (long)g_current_position);
+                 mode_str);
         return pdFALSE;
     }
 
@@ -350,15 +350,17 @@ static BaseType_t cli_handler_stepper(char *pcWriteBuffer,
         const char *p2 = FreeRTOS_CLIGetParameter(pcCommandString, 2, &len2);
         if (p2 == NULL || len2 == 0)
         {
-            snprintf(pcWriteBuffer, xWriteBufferLen, "Error: stepper mode <full|half|half_nc|quarter|eighth>\r\n");
+            snprintf(pcWriteBuffer, xWriteBufferLen,
+                     "Error: stepper mode <full|half|half_nc|quarter|eighth|sixteenth>\r\n");
             return pdFALSE;
         }
 
-        if (str_eq_n(p2, "full", len2))        msg.mode = STEPPER_MODE_FULL_100;
-        else if (str_eq_n(p2, "half", len2))   msg.mode = STEPPER_MODE_HALF;
-        else if (str_eq_n(p2, "half_nc", len2))msg.mode = STEPPER_MODE_HALF_NC;
-        else if (str_eq_n(p2, "quarter", len2))msg.mode = STEPPER_MODE_QUARTER;
-        else if (str_eq_n(p2, "eighth", len2)) msg.mode = STEPPER_MODE_EIGHTH;
+        if      (str_eq_n(p2, "full",      len2)) msg.mode = STEPPER_MODE_FULL_100;
+        else if (str_eq_n(p2, "half",      len2)) msg.mode = STEPPER_MODE_HALF;
+        else if (str_eq_n(p2, "half_nc",   len2)) msg.mode = STEPPER_MODE_HALF_NC;
+        else if (str_eq_n(p2, "quarter",   len2)) msg.mode = STEPPER_MODE_QUARTER;
+        else if (str_eq_n(p2, "eighth",    len2)) msg.mode = STEPPER_MODE_EIGHTH;
+        else if (str_eq_n(p2, "sixteenth", len2)) msg.mode = STEPPER_MODE_SIXTEENTH;
         else ok = pdFALSE;
 
         if (!ok)
@@ -437,12 +439,16 @@ void task_stepper_init(void)
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
     rslt = cyhal_gpio_configure(PIN_DIR, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
-    rslt = cyhal_gpio_configure(PIN_EN_N, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
-    CY_ASSERT(CY_RSLT_SUCCESS == rslt);
-    rslt = cyhal_gpio_configure(PIN_SLEEP_N, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
+
+    /* ENABLE: active-high enable (DRV8424 datasheet Section 7.3.2) */
+    rslt = cyhal_gpio_configure(PIN_ENABLE, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
 
-    /* M0/M1 as outputs by default (we’ll switch M0 to Hi-Z for half-step mode) */
+    /* nSLEEP: active-low sleep; drive LOW to hold in sleep at startup */
+    rslt = cyhal_gpio_configure(PIN_NSLEEP, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
+    CY_ASSERT(CY_RSLT_SUCCESS == rslt);
+
+    /* M0/M1 as outputs by default (reconfigured to Hi-Z for half/sixteenth step modes) */
     rslt = cyhal_gpio_configure(PIN_M0, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
     rslt = cyhal_gpio_configure(PIN_M1, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
@@ -454,16 +460,19 @@ void task_stepper_init(void)
     cyhal_gpio_write(PIN_STEP, 0);
     cyhal_gpio_write(PIN_DIR,  0);
 
-    /* Start asleep+disabled safe state */
-    cyhal_gpio_write(PIN_EN_N, 1);     /* EN/ high => disabled */
-    cyhal_gpio_write(PIN_SLEEP_N, 0);  /* SLEEP low => sleep */
+    /* Start in safe state: outputs disabled, device asleep.
+     * DRV8424: ENABLE LOW = disabled, nSLEEP LOW = sleep mode. */
+    cyhal_gpio_write(PIN_ENABLE, 0);   /* ENABLE low  => outputs disabled */
+    cyhal_gpio_write(PIN_NSLEEP, 0);   /* nSLEEP low  => sleep mode       */
 
     g_enabled = 0;
     g_sleeping = 1;
     g_dir = 1;
     g_steps_remaining = 0;
-    g_current_position = 0; /* Centered */
-    g_mode = STEPPER_MODE_FULL_100;
+    g_mode = STEPPER_MODE_SIXTEENTH;
+
+    /* Initialize M0/M1 to sixteenth-step */
+    drv8424_apply_mode(STEPPER_MODE_SIXTEENTH);
 
     /* Create queue */
     q_stepper = xQueueCreate(STEPPER_QUEUE_LEN, sizeof(stepper_msg_t));
@@ -490,77 +499,112 @@ void task_stepper_init(void)
 }
 
 /******************************************************************************/
-// Low-level driver helpers
+// Low-level DRV8424PWPR driver helpers
 /******************************************************************************/
-static void drv8428_apply_enable(uint8_t enable)
+
+/**
+ * @brief Enable or disable DRV8424 outputs.
+ *
+ * DRV8424 ENABLE pin is active-high:
+ *   enable=1 -> ENABLE HIGH -> outputs on
+ *   enable=0 -> ENABLE LOW  -> outputs off (device remains powered/awake)
+ */
+static void drv8424_apply_enable(uint8_t enable)
 {
-    /* EN/ is active-low:
-       enable=1 -> drive EN/ high? NO: enable outputs => EN/ must be HIGH per your snippet?
-       Datasheet text you pasted: "Logic low to disable device outputs; logic high to enable."
-       So EN/ is *not* active-low enable; it’s EN/ naming but acts high=enable, low=disable.
-       We'll follow that: 1=enable, 0=disable.
-    */
-    cyhal_gpio_write(PIN_EN_N, enable ? 1u : 0u);
+    cyhal_gpio_write(PIN_ENABLE, enable ? 1u : 0u);
     g_enabled = enable ? 1u : 0u;
 }
 
-static void drv8428_apply_sleep(uint8_t sleep)
+/**
+ * @brief Enter or exit DRV8424 sleep mode.
+ *
+ * DRV8424 nSLEEP pin is active-low:
+ *   sleep=1 -> nSLEEP LOW  -> low-power sleep (charge pump off)
+ *   sleep=0 -> nSLEEP HIGH -> normal operation
+ *
+ * After waking, wait at least DRV8424_NSLEEP_WAKEUP_MS (1 ms) before stepping.
+ */
+static void drv8424_apply_sleep(uint8_t sleep)
 {
-    /* SLEEP_N: low = sleep, high = awake */
-    cyhal_gpio_write(PIN_SLEEP_N, sleep ? 0u : 1u);
+    cyhal_gpio_write(PIN_NSLEEP, sleep ? 0u : 1u);
     g_sleeping = sleep ? 1u : 0u;
 }
 
-static void drv8428_apply_dir(uint8_t dir_fw)
+static void drv8424_apply_dir(uint8_t dir_fw)
 {
     cyhal_gpio_write(PIN_DIR, dir_fw ? 1u : 0u);
     g_dir = dir_fw ? 1u : 0u;
 }
 
-static void drv8428_apply_mode(stepper_mode_t mode)
+/**
+ * @brief Set microstep mode via M0/M1 pins.
+ *
+ * DRV8424 Table 7-3 (GPIO-achievable modes only):
+ *   STEPPER_MODE_FULL_100  : M0=0,    M1=0    -> Full step (100% current)
+ *   STEPPER_MODE_HALF      : M0=Hi-Z, M1=0    -> 1/2 step
+ *   STEPPER_MODE_HALF_NC   : M0=1,    M1=0    -> Non-circular 1/2 step
+ *   STEPPER_MODE_QUARTER   : M0=0,    M1=1    -> 1/4 step
+ *   STEPPER_MODE_EIGHTH    : M0=1,    M1=1    -> 1/8 step
+ *   STEPPER_MODE_SIXTEENTH : M0=Hi-Z, M1=1    -> 1/16 step
+ *
+ * Hi-Z is achieved by reconfiguring the pin as an input with no drive.
+ * The internal pulldown on M0 then defines the logic level seen by the IC.
+ */
+static void drv8424_apply_mode(stepper_mode_t mode)
 {
-    /* Implements the GPIO-achievable modes from the table you screenshoted:
-       - FULL_100:  M0=0,    M1=0
-       - HALF:      M0=Hi-Z, M1=0
-       - HALF_NC:   M0=1,    M1=0
-       - QUARTER:   M0=0,    M1=1
-       - EIGHTH:    M0=1,    M1=1
-    */
-
-    /* Default M1 is output always */
+    /* M1 is always driven as output */
     (void)cyhal_gpio_configure(PIN_M1, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
 
     switch (mode)
     {
         case STEPPER_MODE_FULL_100:
+            /* M0=0, M1=0 */
             (void)cyhal_gpio_configure(PIN_M0, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
             cyhal_gpio_write(PIN_M0, 0);
             cyhal_gpio_write(PIN_M1, 0);
             break;
 
         case STEPPER_MODE_HALF:
-            /* Hi-Z M0 => input (let internal pulldown define) */
+            /* M0=Hi-Z: DRV8424 uses quad-level logic and detects the
+             * floating/Hi-Z state as a distinct level (not the same as LOW).
+             * Reconfigure as input with no drive to release the line. */
             (void)cyhal_gpio_configure(PIN_M0, CYHAL_GPIO_DIR_INPUT, CYHAL_GPIO_DRIVE_NONE);
             cyhal_gpio_write(PIN_M1, 0);
             break;
 
         case STEPPER_MODE_HALF_NC:
+            /* M0=1, M1=0 */
             (void)cyhal_gpio_configure(PIN_M0, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
             cyhal_gpio_write(PIN_M0, 1);
             cyhal_gpio_write(PIN_M1, 0);
             break;
 
         case STEPPER_MODE_QUARTER:
+            /* M0=0, M1=1 */
             (void)cyhal_gpio_configure(PIN_M0, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
             cyhal_gpio_write(PIN_M0, 0);
             cyhal_gpio_write(PIN_M1, 1);
             break;
 
         case STEPPER_MODE_EIGHTH:
-        default:
+            /* M0=1, M1=1 */
             (void)cyhal_gpio_configure(PIN_M0, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
             cyhal_gpio_write(PIN_M0, 1);
             cyhal_gpio_write(PIN_M1, 1);
+            break;
+
+        case STEPPER_MODE_SIXTEENTH:
+            /* M0=Hi-Z: detected as a distinct quad-level state by DRV8424
+             * (not read as LOW). Release line by reconfiguring as input. */
+            (void)cyhal_gpio_configure(PIN_M0, CYHAL_GPIO_DIR_INPUT, CYHAL_GPIO_DRIVE_NONE);
+            cyhal_gpio_write(PIN_M1, 1);
+            break;
+
+        default:
+            /* Fallback to full step */
+            (void)cyhal_gpio_configure(PIN_M0, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
+            cyhal_gpio_write(PIN_M0, 0);
+            cyhal_gpio_write(PIN_M1, 0);
             break;
     }
 
@@ -633,7 +677,7 @@ static BaseType_t cli_handler_stepper_help(char *pcWriteBuffer,
         /* --- Header split --- */
         case 0:
             snprintf(pcWriteBuffer, xWriteBufferLen,
-                     "\r\nSTEPPER HELP (DRV8428)\r\n");
+                     "\r\nSTEPPER HELP (DRV8424PWPR)\r\n");
             page++; return pdTRUE;
 
         case 1:
@@ -654,22 +698,22 @@ static BaseType_t cli_handler_stepper_help(char *pcWriteBuffer,
 
         case 4:
             snprintf(pcWriteBuffer, xWriteBufferLen,
-                     "  stepper on     (enable)\r\n");
+                     "  stepper on     (enable outputs)\r\n");
             page++; return pdTRUE;
 
         case 5:
             snprintf(pcWriteBuffer, xWriteBufferLen,
-                     "  stepper off    (disable)\r\n");
+                     "  stepper off    (disable outputs)\r\n");
             page++; return pdTRUE;
 
         case 6:
             snprintf(pcWriteBuffer, xWriteBufferLen,
-                     "  stepper sleep  (low power)\r\n");
+                     "  stepper sleep  (low power, nSLEEP low)\r\n");
             page++; return pdTRUE;
 
         case 7:
             snprintf(pcWriteBuffer, xWriteBufferLen,
-                     "  stepper wake   (exit sleep)\r\n");
+                     "  stepper wake   (exit sleep, 1ms settle)\r\n");
             page++; return pdTRUE;
 
         case 8:
@@ -726,7 +770,7 @@ static BaseType_t cli_handler_stepper_help(char *pcWriteBuffer,
         /* --- Microstepping --- */
         case 18:
             snprintf(pcWriteBuffer, xWriteBufferLen,
-                     "\r\nMicrostepping:\r\n");
+                     "\r\nMicrostepping (DRV8424 Table 7-3):\r\n");
             page++; return pdTRUE;
 
         case 19:
@@ -746,7 +790,7 @@ static BaseType_t cli_handler_stepper_help(char *pcWriteBuffer,
 
         case 22:
             snprintf(pcWriteBuffer, xWriteBufferLen,
-                     "  quarter | eighth\r\n");
+                     "  quarter | eighth | sixteenth\r\n");
             page++; return pdTRUE;
 
         case 23:
@@ -761,7 +805,7 @@ static BaseType_t cli_handler_stepper_help(char *pcWriteBuffer,
 
         case 25:
             snprintf(pcWriteBuffer, xWriteBufferLen,
-                     " full=200 half=400 qtr=800 8th=1600\r\n");
+                     " full=200 half=400 qtr=800 8th=1600 16th=3200\r\n");
             page++; return pdTRUE;
 
         /* --- Suggested workflow --- */
@@ -782,12 +826,12 @@ static BaseType_t cli_handler_stepper_help(char *pcWriteBuffer,
 
         case 29:
             snprintf(pcWriteBuffer, xWriteBufferLen,
-                     "  stepper mode eighth\r\n");
+                     "  stepper mode sixteenth\r\n");
             page++; return pdTRUE;
 
         default:
             snprintf(pcWriteBuffer, xWriteBufferLen,
-                     "  stepper fw 1600 5\r\n\r\n");
+                     "  stepper fw 3200 5\r\n\r\n");
             page = 0;
             return pdFALSE;
     }
