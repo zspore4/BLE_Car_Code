@@ -116,30 +116,26 @@ static void dispatch_steer_packet(const rc_packet_t *pkt)
     stepper_msg_t sm;
     memset(&sm, 0, sizeof(sm));
 
-    uint16_t steps = ((uint16_t)pkt->data1 << 8u) | pkt->data2;
-    if (steps == 0) steps = 50; /* default step count */
+    /* data0 now contains the signed angle (-90 to 90) */
+    int8_t angle = (int8_t)pkt->data0;
 
-    switch (pkt->flags) {
-        case STEER_FLAG_LEFT:
-            sm.type      = STEPPER_CMD_MOVE;
-            sm.dir       = 0; /* reverse = left */
-            sm.steps     = steps;
-            sm.period_ms = 5;
-            task_print_info("[CAR] Steer LEFT %u steps", steps);
-            break;
-        case STEER_FLAG_RIGHT:
-            sm.type      = STEPPER_CMD_MOVE;
-            sm.dir       = 1; /* forward = right */
-            sm.steps     = steps;
-            sm.period_ms = 5;
-            task_print_info("[CAR] Steer RIGHT %u steps", steps);
-            break;
-        case STEER_FLAG_CENTER:
-            sm.type = STEPPER_CMD_STOP;
-            task_print_info("[CAR] Steer CENTER");
-            break;
-        default:
-            return;
+    #define STEPS_PER_DEG      6.666f
+    #define MAX_STEER_STEPS    600
+
+    int32_t target_steps = (int32_t)(angle * STEPS_PER_DEG);
+    
+    /* Hard cap to physical limits */
+    if (target_steps > MAX_STEER_STEPS)  target_steps = MAX_STEER_STEPS;
+    if (target_steps < -MAX_STEER_STEPS) target_steps = -MAX_STEER_STEPS;
+
+    sm.type      = STEPPER_CMD_MOVE_ABS;
+    sm.steps     = target_steps;
+    sm.period_ms = 2;
+
+    if (pkt->flags == STEER_FLAG_CENTER || angle == 0) {
+        task_print_info("[CAR] Steering to CENTER (Angle 0)");
+    } else {
+        task_print_info("[CAR] Steering to Angle %d (ABS %ld steps)", (int)angle, (long)target_steps);
     }
     if (q_stepper != NULL) {
         xQueueSendToBack(q_stepper, &sm, portMAX_DELAY);

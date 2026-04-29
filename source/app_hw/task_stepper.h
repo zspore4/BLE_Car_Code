@@ -26,6 +26,7 @@ typedef enum
     STEPPER_CMD_WAKE,
     STEPPER_CMD_STOP,
     STEPPER_CMD_MOVE,     /* fw/rev with N steps */
+    STEPPER_CMD_MOVE_ABS, /* move to absolute step position */
     STEPPER_CMD_MODE,     /* set microstep mode */
     STEPPER_CMD_STATUS    /* request status print (optional) */
 } stepper_message_type_t;

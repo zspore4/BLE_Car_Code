@@ -69,6 +69,7 @@ static TimerHandle_t stepper_timer = NULL;
 
 /* Stepper runtime state (touched by timer + task) */
 static volatile int32_t g_steps_remaining = 0;
+static volatile int32_t g_current_pos = 0;     /* 0 = centered at power-on */
 static volatile uint8_t g_dir = 1;            /* 1=fw, 0=rev */
 static volatile uint8_t g_enabled = 0;        /* outputs enabled */
 static volatile uint8_t g_sleeping = 0;       /* sleeping */
@@ -144,6 +145,13 @@ static void timer_callback_stepper(TimerHandle_t xTimer)
     /* Count a step on rising edge only */
     if (g_step_pin_state == 1u)
     {
+        /* Track absolute position (1=fw/right, 0=rev/left) */
+        if (g_dir == 1) {
+            g_current_pos++;
+        } else {
+            g_current_pos--;
+        }
+
         g_steps_remaining--;
 
         if (g_steps_remaining <= 0)
@@ -214,27 +222,37 @@ static void task_stepper(void *param)
                 break;
 
             case STEPPER_CMD_MOVE:
+            case STEPPER_CMD_MOVE_ABS:
             {
-                /* Only wake (and wait for charge pump) if actually sleeping.
-                 * Skipping the delay when already awake avoids a needless
-                 * hiccup before every move command. */
+                /* Only wake (and wait for charge pump) if actually sleeping. */
                 if (g_sleeping)
                 {
                     drv8424_apply_sleep(0);
                     vTaskDelay(pdMS_TO_TICKS(DRV8424_NSLEEP_WAKEUP_MS));
                 }
                 drv8424_apply_enable(1);
-                drv8424_apply_dir(msg.dir);
 
-                g_steps_remaining = (msg.steps > 0) ? msg.steps : 0;
+                /* Stop timer before changing parameters to avoid race conditions */
+                (void)xTimerStop(stepper_timer, portMAX_DELAY);
 
-                if (steer_pot_limits_enabled()) {
-                    if (msg.dir == 0 && steer_pot_at_min()) {
+                if (msg.type == STEPPER_CMD_MOVE_ABS) {
+                    /* Absolute move logic */
+                    int32_t target = msg.steps;
+                    int32_t delta = target - g_current_pos;
+                    
+                    if (delta == 0) {
                         g_steps_remaining = 0;
-                    } else if (msg.dir == 1 && steer_pot_at_max()) {
-                        g_steps_remaining = 0;
+                    } else {
+                        g_dir = (delta > 0) ? 1 : 0;
+                        g_steps_remaining = (delta > 0) ? delta : -delta;
                     }
+                } else {
+                    /* Relative move logic */
+                    g_dir = msg.dir;
+                    g_steps_remaining = (msg.steps > 0) ? msg.steps : 0;
                 }
+
+                drv8424_apply_dir(g_dir);
 
                 if (g_steps_remaining > 0) {
                     /* Set timer tick = half-period so STEP toggles high/low */
@@ -249,7 +267,7 @@ static void task_stepper(void *param)
                     (void)xTimerChangePeriod(stepper_timer, half, portMAX_DELAY);
                     (void)xTimerStart(stepper_timer, portMAX_DELAY);
                 } else {
-                    /* Immediately ensure STEP is low without starting timer */
+                    /* Immediately ensure STEP is low */
                     g_step_pin_state = STEPPER_STEP_PIN_IDLE;
                     cyhal_gpio_write(PIN_STEP, g_step_pin_state);
                 }
@@ -323,6 +341,15 @@ static BaseType_t cli_handler_stepper(char *pcWriteBuffer,
         snprintf(pcWriteBuffer, xWriteBufferLen, "OK: motion stopped\r\n");
         return pdFALSE;
     }
+    if (str_eq_n(p1, "center", len1))
+    {
+        msg.type = STEPPER_CMD_MOVE_ABS;
+        msg.steps = 0;
+        msg.period_ms = 2;
+        xQueueSendToBack(q_stepper, &msg, portMAX_DELAY);
+        snprintf(pcWriteBuffer, xWriteBufferLen, "OK: centering steering\r\n");
+        return pdFALSE;
+    }
     if (str_eq_n(p1, "status", len1))
     {
         /* Read volatile state directly */
@@ -334,11 +361,12 @@ static BaseType_t cli_handler_stepper(char *pcWriteBuffer,
             (g_mode == STEPPER_MODE_EIGHTH)     ? "eighth"    : "sixteenth";
 
         snprintf(pcWriteBuffer, xWriteBufferLen,
-                 "enabled=%u sleep=%u dir=%s remaining=%ld mode=%s\r\n",
+                 "enabled=%u sleep=%u dir=%s remaining=%ld abs_pos=%ld mode=%s\r\n",
                  (unsigned)g_enabled,
                  (unsigned)g_sleeping,
                  g_dir ? "fw" : "rev",
                  (long)g_steps_remaining,
+                 (long)g_current_pos,
                  mode_str);
         return pdFALSE;
     }
