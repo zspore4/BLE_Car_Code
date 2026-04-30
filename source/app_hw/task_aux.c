@@ -8,7 +8,7 @@
 #include "cyhal_pwm.h"
 #include "task_console.h"
 
-static bool s_state[5] = { false, false, false, false, false };
+static bool s_state[6] = { false, false, false, false, false, false };
 static bool s_aux_initialized = false;
 
 static const cyhal_gpio_t s_gpio_pins[] = {
@@ -16,12 +16,13 @@ static const cyhal_gpio_t s_gpio_pins[] = {
     PIN_AUX_BRAKE_LIGHT,
 };
 
-static const char *s_names[5] = {
+static const char *s_names[6] = {
     "HEADLIGHTS",
     "HORN",
     "BRAKE_LIGHT",
     "REVERSE",
     "CHIRP",
+    "DISCONNECT_CHIRP",
 };
 
 static cyhal_pwm_t s_horn_pwm;
@@ -39,6 +40,7 @@ static void task_aux_worker(void *param)
         bool manual_horn = s_state[AUX_HORN];
         bool reverse     = s_state[AUX_REVERSE];
         bool chirp       = s_state[AUX_CHIRP];
+        bool disc_chirp  = s_state[AUX_DISCONNECT_CHIRP];
 
         if (manual_horn)
         {
@@ -53,41 +55,46 @@ static void task_aux_worker(void *param)
             
             vTaskDelay(pdMS_TO_TICKS(100));
         }
-        else if (chirp)
+        else if (chirp || disc_chirp)
         {
             /* One-shot chirp: DSP-driven smooth frequency sweep.
-             * This satisfies the "Sample Rate DSP to generate analog output" requirement
-             * by updating the PWM frequency at a fixed 100Hz rate to create a 
-             * continuous frequency slide (linear interpolation). */
-            const uint32_t start_freq = 800u;
-            const uint32_t end_freq   = 2400u;
+             * Chirp = ascending (Connect), Disc_chirp = descending (Disconnect) */
+            const uint32_t freq_a = 800u;
+            const uint32_t freq_b = 2400u;
             const uint32_t duration_ms = 400u;
-            const uint32_t sample_period_ms = 10u; /* 100 Hz update rate */
+            const uint32_t sample_period_ms = 10u;
             const uint32_t num_steps = duration_ms / sample_period_ms;
             const uint32_t duty = 5u;
 
+            uint32_t start_freq = chirp ? freq_a : freq_b;
+            uint32_t end_freq   = chirp ? freq_b : freq_a;
+
             for (uint32_t i = 0; i <= num_steps; i++)
             {
-                /* DSP: Linear interpolation of frequency over time */
-                uint32_t freq = start_freq + ((end_freq - start_freq) * i) / num_steps;
-                uint32_t period_ns = 1000000000u / freq;
+                /* DSP: Linear interpolation of frequency */
+                uint32_t freq;
+                if (end_freq > start_freq)
+                    freq = start_freq + ((end_freq - start_freq) * i) / num_steps;
+                else
+                    freq = start_freq - ((start_freq - end_freq) * i) / num_steps;
 
+                uint32_t period_ns = 1000000000u / freq;
                 cyhal_pwm_set_period(&s_horn_pwm, period_ns, 0);
                 cyhal_pwm_set_duty_cycle(&s_horn_pwm, duty, freq);
                 cyhal_pwm_start(&s_horn_pwm);
-
                 vTaskDelay(pdMS_TO_TICKS(sample_period_ms));
             }
 
             cyhal_pwm_stop(&s_horn_pwm);
-            s_state[AUX_CHIRP] = false; /* Reset one-shot */
+            s_state[AUX_CHIRP] = false;
+            s_state[AUX_DISCONNECT_CHIRP] = false;
             vTaskDelay(pdMS_TO_TICKS(100));
         }
         else if (reverse)
         {
             /* Backup beep pattern — slightly lower frequency, slow cadence */
-            uint32_t freq = 750u;       /* Lowered from 1 kHz */
-            uint32_t duty = 5u;         /* 5% duty (quieter) */
+            uint32_t freq = 750u;
+            uint32_t duty = 5u;
             uint32_t period_ns = 1000000000u / freq;
 
             cyhal_pwm_set_period(&s_horn_pwm, period_ns, 0);
@@ -96,11 +103,11 @@ static void task_aux_worker(void *param)
             if (beep_phase) {
                 cyhal_pwm_start(&s_horn_pwm);
                 beep_phase = false;
-                vTaskDelay(pdMS_TO_TICKS(400)); /* ON duration */
+                vTaskDelay(pdMS_TO_TICKS(400));
             } else {
                 cyhal_pwm_stop(&s_horn_pwm);
                 beep_phase = true;
-                vTaskDelay(pdMS_TO_TICKS(600)); /* OFF duration (longer delay) */
+                vTaskDelay(pdMS_TO_TICKS(600));
             }
         }
         else
@@ -132,7 +139,7 @@ void task_aux_init(void)
     cyhal_pwm_set_duty_cycle(&s_horn_pwm, HORN_PWM_DUTY_PCT, HORN_PWM_FREQ_HZ);
     cyhal_pwm_stop(&s_horn_pwm);
 
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         s_state[i] = false;
     }
     s_aux_initialized = true;
@@ -145,18 +152,22 @@ void task_aux_init(void)
 void task_aux_set(aux_output_t output, bool on)
 {
     if (!s_aux_initialized) return;
-    if ((int)output >= 5) return;
-    if (output != AUX_CHIRP && s_state[(int)output] == on) return;
+    if ((int)output >= 6) return;
+    
+    /* One-shots (Chirps) don't need state check as they reset themselves */
+    if (output != AUX_CHIRP && output != AUX_DISCONNECT_CHIRP) {
+        if (s_state[(int)output] == on) return;
+    }
     s_state[(int)output] = on;
 
-    /* GPIO outputs are handled here; Horn/Reverse/Chirp logic is handled by task_aux_worker */
+    /* GPIO outputs */
     if (output == AUX_HEADLIGHTS) {
         cyhal_gpio_write(PIN_AUX_HEADLIGHTS, on ? 1u : 0u);
     } else if (output == AUX_BRAKE_LIGHT) {
         cyhal_gpio_write(PIN_AUX_BRAKE_LIGHT, on ? 1u : 0u);
     }
     
-    if (output != AUX_CHIRP) {
+    if (output != AUX_CHIRP && output != AUX_DISCONNECT_CHIRP) {
         task_print_info("[AUX] %s -> %s", s_names[(int)output], on ? "ON" : "OFF");
     }
 }
@@ -164,8 +175,9 @@ void task_aux_set(aux_output_t output, bool on)
 /*---------------------------------------------------------------------------*/
 bool task_aux_get(aux_output_t output)
 {
-    if ((int)output >= 5) return false;
+    if ((int)output >= 6) return false;
     return s_state[(int)output];
 }
+
 
 

@@ -113,6 +113,10 @@ static wiced_bt_gatt_status_t gatt_car_callback(wiced_bt_gatt_evt_t event,
                 s_notif_enabled = false;
                 s_conn_id       = 0;
                 task_print_warning("[BLE-CAR] *** CONTROLLER DISCONNECTED *** restarting advertising");
+                
+                /* Play disconnect chirp */
+                task_aux_set(AUX_DISCONNECT_CHIRP, true);
+
                 start_advertisement();
             }
             break;
