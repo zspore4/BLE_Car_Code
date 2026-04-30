@@ -82,7 +82,6 @@ static void dispatch_drive_packet(const rc_packet_t *pkt)
 
     /* If ToF is actively braking and direction is forward, block it */
     if (s_tof_braking && pkt->flags == DRIVE_FLAG_FORWARD) {
-        task_print_info("[CAR] ToF override: blocking forward drive");
         mc.mode = MOTOR_BRAKE;
         mc.duty_cycle = 0;
         if (q_motor != NULL) {
@@ -116,26 +115,34 @@ static void dispatch_steer_packet(const rc_packet_t *pkt)
 {
     /* data0 contains the signed angle (-90 to +90 deg) from the IMU */
     int8_t angle = (int8_t)pkt->data0;
+    static int8_t s_last_steer_angle = -127; /* initialize to impossible value */
 
     /* Hand the target to the closed-loop servo in task_steer_pot.
      * The pot poll loop will drive the stepper to track this angle
      * using potentiometer feedback — no open-loop step counting needed. */
     steer_pot_set_target_angle(angle);
 
-    if (pkt->flags == STEER_FLAG_CENTER || angle == 0) {
-        task_print_info("[CAR] Steering to CENTER (Angle 0)");
-    } else {
-        task_print_info("[CAR] Steering to Angle %d deg", (int)angle);
+    if (angle != s_last_steer_angle) {
+        if (pkt->flags == STEER_FLAG_CENTER || angle == 0) {
+            task_print_info("[CAR] Steering to CENTER (Angle 0)");
+        } else {
+            task_print_info("[CAR] Steering to Angle %d deg", (int)angle);
+        }
+        s_last_steer_angle = angle;
     }
 }
 
 /*---------------------------------------------------------------------------*/
 static void dispatch_aux_packet(const rc_packet_t *pkt)
 {
+    static uint8_t s_last_aux_flags = 0xFF;
     bool headlights = (pkt->flags & AUX_FLAG_HEADLIGHTS) != 0;
     bool horn       = (pkt->flags & AUX_FLAG_HORN)       != 0;
 
-    task_print_info("[CAR] AUX headlights=%d horn=%d", headlights, horn);
+    if (pkt->flags != s_last_aux_flags) {
+        task_print_info("[CAR] AUX headlights=%d horn=%d", headlights, horn);
+        s_last_aux_flags = pkt->flags;
+    }
     task_aux_set(AUX_HEADLIGHTS, headlights);
     task_aux_set(AUX_HORN, horn);
 }
@@ -143,7 +150,15 @@ static void dispatch_aux_packet(const rc_packet_t *pkt)
 /*---------------------------------------------------------------------------*/
 static void dispatch_ping(void)
 {
-    task_print_info("[CAR] PING received — sending ACK");
+    static TickType_t s_last_ping_log = 0;
+    TickType_t now = xTaskGetTickCount();
+
+    /* Only log ping once per second to avoid spamming the console */
+    if ((now - s_last_ping_log) >= pdMS_TO_TICKS(1000)) {
+        task_print_info("[CAR] PING received — sending ACK");
+        s_last_ping_log = now;
+    }
+
     uint8_t buf[RC_PACKET_LEN];
     packet_build(buf, PKT_ACK, 0x00, 0x00, 0x00, 0x00);
     ble_car_send_telem(buf);

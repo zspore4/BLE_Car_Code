@@ -157,20 +157,6 @@ static void task_steer_pot(void *param)
             servo_correct(s_angle, s_target_angle);
         }
 
-        /* Debug log once per ~50 ticks (50 x 20 ms = 1 s) */
-        log_ticks++;
-        if (log_ticks >= 50u)
-        {
-            log_ticks = 0;
-            int16_t err = (int16_t)s_target_angle - (int16_t)s_angle;
-            task_print_info("[STEER_POT] raw=%u  angle=%d  target=%d  err=%d  servo=%s",
-                            (unsigned)raw,
-                            (int)s_angle,
-                            (int)s_target_angle,
-                            (int)err,
-                            s_limits_enabled ? "ON" : "OFF");
-        }
-
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }

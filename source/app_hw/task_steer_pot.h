@@ -23,11 +23,11 @@
 
 /* Calibrated ADC endpoints (measured on hardware — pot is INVERTED):
  *   high raw = rack left, low raw = rack right
- *   Full left  (raw 47200) -> -90 deg
- *   Full right (raw 30528) -> +90 deg
+ *   Full left  (raw 41200) -> -90 deg
+ *   Full right (raw 24700) -> +90 deg
  */
-#define STEER_POT_LEFT_RAW       48200u   /* expanded from 47200 */
-#define STEER_POT_RIGHT_RAW      29528u   /* expanded from 30528 */
+#define STEER_POT_LEFT_RAW       41200u
+#define STEER_POT_RIGHT_RAW      24700u
 
 /* Keep legacy names mapped to calibrated values for compat */
 #define STEER_POT_MIN_RAW        STEER_POT_LEFT_RAW
