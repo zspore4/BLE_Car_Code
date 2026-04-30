@@ -35,8 +35,8 @@ int main(void)
 
     task_blink_init();
     task_spin_dc_motor_init();
-    // task_steer_pot_init();
-    // task_stepper_init();
+    task_steer_pot_init();
+    task_stepper_init();
     task_tof_init();
     task_aux_init();
     task_car_init();   /* must come after motor/stepper/tof/aux inits */

@@ -251,7 +251,9 @@ static void task_stepper(void *param)
                     /* Relative move logic: ADD to current work instead of resetting it.
                      * This makes frequent small bursts feel like one continuous move. */
                     g_dir = msg.dir;
-                    g_steps_remaining += msg.steps; 
+                    taskENTER_CRITICAL();
+                    g_steps_remaining = msg.steps;
+                    taskEXIT_CRITICAL();
                 }
 
                 drv8424_apply_dir(g_dir);
@@ -467,45 +469,37 @@ void task_stepper_init(void)
 {
     cy_rslt_t rslt;
 
-    /* Configure pins */
-    rslt = cyhal_gpio_configure(PIN_STEP, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
+    /* Initialize pins — cyhal_gpio_init sets HSIOM + drive mode + initial value.
+     * cyhal_gpio_configure alone is insufficient for pins not pre-configured in Design.modus. */
+    rslt = cyhal_gpio_init(PIN_STEP,   CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG, 0);
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
-    rslt = cyhal_gpio_configure(PIN_DIR, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
-    CY_ASSERT(CY_RSLT_SUCCESS == rslt);
-
-    /* ENABLE: active-high enable (DRV8424 datasheet Section 7.3.2) */
-    rslt = cyhal_gpio_configure(PIN_ENABLE, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
+    rslt = cyhal_gpio_init(PIN_DIR,    CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG, 0);
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
 
-    /* nSLEEP: active-low sleep; drive LOW to hold in sleep at startup */
-    rslt = cyhal_gpio_configure(PIN_NSLEEP, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
+    /* ENABLE: active-high; start LOW (outputs disabled) */
+    rslt = cyhal_gpio_init(PIN_ENABLE, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG, 0);
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
 
-    /* M0/M1 as outputs by default (reconfigured to Hi-Z for half/sixteenth step modes) */
-    rslt = cyhal_gpio_configure(PIN_M0, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
+    /* nSLEEP: active-low; start LOW (sleep mode) */
+    rslt = cyhal_gpio_init(PIN_NSLEEP, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG, 0);
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
-    rslt = cyhal_gpio_configure(PIN_M1, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
+
+    /* M0/M1 start as outputs (reconfigured to Hi-Z for half/sixteenth step modes) */
+    rslt = cyhal_gpio_init(PIN_M0,     CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG, 0);
+    CY_ASSERT(CY_RSLT_SUCCESS == rslt);
+    rslt = cyhal_gpio_init(PIN_M1,     CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG, 0);
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
 
     FreeRTOS_CLIRegisterCommand(&xStepperHelp);
-
-    /* Default pin states */
-    cyhal_gpio_write(PIN_STEP, 0);
-    cyhal_gpio_write(PIN_DIR,  0);
-
-    /* Start in safe state: outputs disabled, device asleep.
-     * DRV8424: ENABLE LOW = disabled, nSLEEP LOW = sleep mode. */
-    cyhal_gpio_write(PIN_ENABLE, 0);   /* ENABLE low  => outputs disabled */
-    cyhal_gpio_write(PIN_NSLEEP, 0);   /* nSLEEP low  => sleep mode       */
 
     g_enabled = 0;
     g_sleeping = 1;
     g_dir = 1;
     g_steps_remaining = 0;
-    g_mode = STEPPER_MODE_SIXTEENTH;
+    g_mode = STEPPER_MODE_QUARTER;
 
-    /* Initialize M0/M1 to sixteenth-step */
-    drv8424_apply_mode(STEPPER_MODE_SIXTEENTH);
+    /* Quarter step: 4× more hold torque than 1/16, needed to hold rack against spring load */
+    drv8424_apply_mode(STEPPER_MODE_QUARTER);
 
     /* Create queue */
     q_stepper = xQueueCreate(STEPPER_QUEUE_LEN, sizeof(stepper_msg_t));
@@ -525,7 +519,7 @@ void task_stepper_init(void)
     /* Create task */
     xTaskCreate(task_stepper,
                 "Task_Stepper",
-                configMINIMAL_STACK_SIZE,
+                512,
                 NULL,
                 configMAX_PRIORITIES - 6,
                 NULL);

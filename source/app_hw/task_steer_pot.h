@@ -35,16 +35,17 @@
 #define STEER_POT_DEADZONE       50u
 
 /* ----- Servo closed-loop tuning ----- */
-/** Angle error (degrees) below which no correction is sent.
- *  Too small -> hunting/oscillation. Too large -> feels loose.
- *  6 deg is a good starting point; increase if motor hunts. */
-#define STEER_SERVO_DEADBAND_DEG  6
-/** Steps per correction burst (1/16 mode).
- *  At period=2ms: 30 steps = 60ms execution time.
- *  STOP is sent on entering deadband so overshoot is cancelled. */
-#define STEER_SERVO_BURST_STEPS   30
-/** Step pulse period for servo corrections (ms). */
-#define STEER_SERVO_PERIOD_MS     2u
+/** Angle error (degrees) below which no correction is sent. */
+#define STEER_SERVO_DEADBAND_DEG    8
+/** Max steps per correction burst (sent when error >= STEER_SERVO_FULL_SCALE_DEG). */
+#define STEER_SERVO_MAX_BURST_STEPS 12
+/** Min steps per burst when outside the deadband (prevents stalling on tiny errors). */
+#define STEER_SERVO_MIN_BURST_STEPS 2
+/** Error magnitude (degrees) that maps to MAX_BURST_STEPS. Errors above this clamp to max. */
+#define STEER_SERVO_FULL_SCALE_DEG  45
+/** Step pulse period for servo corrections (ms). Quarter step is 4x larger per step,
+ *  so use 4x longer period to keep similar rack approach speed. */
+#define STEER_SERVO_PERIOD_MS       8u
 
 /* ----- Public API ----- */
 

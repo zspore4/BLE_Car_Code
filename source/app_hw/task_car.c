@@ -64,7 +64,7 @@ static BaseType_t cli_aux_status(char *buf, size_t len, const char *cmd);
 
 static const CLI_Command_Definition_t xCarStatus   = { "car_status",   "\r\ncar_status\r\n",                        cli_car_status,  0 };
 static const CLI_Command_Definition_t xSimDrive    = { "sim_drive",    "\r\nsim_drive <fwd|rev|brake|coast> <0-100>\r\n", cli_sim_drive, 2 };
-static const CLI_Command_Definition_t xSimSteer    = { "sim_steer",    "\r\nsim_steer <left|right|center> [steps]\r\n",  cli_sim_steer, -1 };
+static const CLI_Command_Definition_t xSimSteer    = { "sim_steer",    "\r\nsim_steer <left|right|center> [angle_deg]\r\n",  cli_sim_steer, -1 };
 static const CLI_Command_Definition_t xSimAux      = { "sim_aux",      "\r\nsim_aux <horn|headlights|brake> <on|off>\r\n", cli_sim_aux, 2 };
 static const CLI_Command_Definition_t xSimPing     = { "sim_ping",     "\r\nsim_ping\r\n",                          cli_sim_ping,    0 };
 static const CLI_Command_Definition_t xSendTelem   = { "send_telem",   "\r\nsend_telem\r\n",                        cli_send_telem,  0 };
@@ -293,17 +293,18 @@ static BaseType_t cli_sim_steer(char *buf, size_t len, const char *cmd)
     memset(&pkt, 0, sizeof(pkt));
     pkt.type = PKT_STEER;
 
-    uint16_t steps = (p2 != NULL) ? (uint16_t)atoi(p2) : 50u;
-    pkt.data1 = (uint8_t)(steps >> 8);
-    pkt.data2 = (uint8_t)(steps & 0xFF);
-
-    if      (strncmp(p1, "left",   l1) == 0) pkt.flags = STEER_FLAG_LEFT;
-    else if (strncmp(p1, "right",  l1) == 0) pkt.flags = STEER_FLAG_RIGHT;
-    else if (strncmp(p1, "center", l1) == 0) pkt.flags = STEER_FLAG_CENTER;
+    /* data0 carries the signed angle (negative=left, positive=right), matching
+     * how dispatch_steer_packet() and the real BLE packets work. */
+    int deg = (p2 != NULL) ? atoi(p2) : 45;
+    int8_t angle;
+    if      (strncmp(p1, "left",   l1) == 0) { pkt.flags = STEER_FLAG_LEFT;   angle = -(int8_t)deg; }
+    else if (strncmp(p1, "right",  l1) == 0) { pkt.flags = STEER_FLAG_RIGHT;  angle =  (int8_t)deg; }
+    else if (strncmp(p1, "center", l1) == 0) { pkt.flags = STEER_FLAG_CENTER; angle = 0; }
     else {
         snprintf(buf, len, "Error: use left|right|center\r\n");
         return pdFALSE;
     }
+    pkt.data0 = (uint8_t)angle;
 
     task_print_info("[CAR-SIM] Simulating STEER packet");
     dispatch_steer_packet(&pkt);

@@ -143,7 +143,10 @@ static void task_steer_pot(void *param)
 
     for (;;)
     {
-        uint16_t raw  = cyhal_adc_read_u16(&adc_pot_channel);
+        /* 4-sample average to suppress ±3° ADC noise that triggers false corrections */
+        uint32_t adc_sum = 0;
+        for (int i = 0; i < 4; i++) { adc_sum += cyhal_adc_read_u16(&adc_pot_channel); }
+        uint16_t raw = (uint16_t)(adc_sum / 4u);
         s_raw         = raw;
         s_percent     = map_raw_to_percent(raw);
         s_angle       = map_raw_to_angle(raw);
@@ -177,42 +180,29 @@ static void task_steer_pot(void *param)
 /*---------------------------------------------------------------------------*/
 static void servo_correct(int8_t current_angle, int8_t target_angle)
 {
-    int16_t error = (int16_t)target_angle - (int16_t)current_angle;
+    int16_t error     = (int16_t)target_angle - (int16_t)current_angle;
+    int16_t abs_error = (error > 0) ? error : -error;
 
-    if (error > STEER_SERVO_DEADBAND_DEG)
+    if (abs_error > STEER_SERVO_DEADBAND_DEG)
     {
-        /* Moving toward positive (right). Exiting deadband if we were in it. */
         s_in_deadband = false;
+
+        /* Proportional burst: scale steps linearly with error so the motor
+         * slows down as it approaches target, preventing overshoot/hunting. */
+        int32_t steps = ((int32_t)abs_error * STEER_SERVO_MAX_BURST_STEPS)
+                        / STEER_SERVO_FULL_SCALE_DEG;
+        if (steps < STEER_SERVO_MIN_BURST_STEPS) steps = STEER_SERVO_MIN_BURST_STEPS;
+        if (steps > STEER_SERVO_MAX_BURST_STEPS) steps = STEER_SERVO_MAX_BURST_STEPS;
 
         stepper_msg_t msg;
         memset(&msg, 0, sizeof(msg));
         msg.type      = STEPPER_CMD_MOVE;
-        msg.steps     = STEER_SERVO_BURST_STEPS;
+        msg.steps     = steps;
         msg.period_ms = STEER_SERVO_PERIOD_MS;
 #if SERVO_DIR_FW_IS_RIGHT
-        msg.dir = 1;   /* fw = right */
+        msg.dir = (error > 0) ? 1u : 0u;   /* fw=right, rev=left */
 #else
-        msg.dir = 0;   /* rev = right (inverted) */
-#endif
-        if (q_stepper != NULL)
-        {
-            xQueueSendToBack(q_stepper, &msg, 0);   /* non-blocking */
-        }
-    }
-    else if (error < -STEER_SERVO_DEADBAND_DEG)
-    {
-        /* Moving toward negative (left). Exiting deadband if we were in it. */
-        s_in_deadband = false;
-
-        stepper_msg_t msg;
-        memset(&msg, 0, sizeof(msg));
-        msg.type      = STEPPER_CMD_MOVE;
-        msg.steps     = STEER_SERVO_BURST_STEPS;
-        msg.period_ms = STEER_SERVO_PERIOD_MS;
-#if SERVO_DIR_FW_IS_RIGHT
-        msg.dir = 0;   /* rev = left */
-#else
-        msg.dir = 1;   /* fw = left (inverted) */
+        msg.dir = (error > 0) ? 0u : 1u;   /* inverted */
 #endif
         if (q_stepper != NULL)
         {
