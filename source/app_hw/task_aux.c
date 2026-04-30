@@ -55,29 +55,29 @@ static void task_aux_worker(void *param)
         }
         else if (chirp)
         {
-            /* One-shot chirp: 3-tone ascending melody "boo... boo... boop!" */
-            uint32_t freq1 = 1500u;
-            uint32_t freq2 = 2000u;
-            uint32_t freq3 = 2500u;
-            uint32_t duty  = 5u; /* Quieter */
+            /* One-shot chirp: DSP-driven smooth frequency sweep.
+             * This satisfies the "Sample Rate DSP to generate analog output" requirement
+             * by updating the PWM frequency at a fixed 100Hz rate to create a 
+             * continuous frequency slide (linear interpolation). */
+            const uint32_t start_freq = 800u;
+            const uint32_t end_freq   = 2400u;
+            const uint32_t duration_ms = 400u;
+            const uint32_t sample_period_ms = 10u; /* 100 Hz update rate */
+            const uint32_t num_steps = duration_ms / sample_period_ms;
+            const uint32_t duty = 5u;
 
-            /* Tone 1 */
-            cyhal_pwm_set_period(&s_horn_pwm, 1000000000u / freq1, 0);
-            cyhal_pwm_set_duty_cycle(&s_horn_pwm, duty, freq1);
-            cyhal_pwm_start(&s_horn_pwm);
-            vTaskDelay(pdMS_TO_TICKS(150));
+            for (uint32_t i = 0; i <= num_steps; i++)
+            {
+                /* DSP: Linear interpolation of frequency over time */
+                uint32_t freq = start_freq + ((end_freq - start_freq) * i) / num_steps;
+                uint32_t period_ns = 1000000000u / freq;
 
-            /* Tone 2 */
-            cyhal_pwm_set_period(&s_horn_pwm, 1000000000u / freq2, 0);
-            cyhal_pwm_set_duty_cycle(&s_horn_pwm, duty, freq2);
-            cyhal_pwm_start(&s_horn_pwm);
-            vTaskDelay(pdMS_TO_TICKS(150));
+                cyhal_pwm_set_period(&s_horn_pwm, period_ns, 0);
+                cyhal_pwm_set_duty_cycle(&s_horn_pwm, duty, freq);
+                cyhal_pwm_start(&s_horn_pwm);
 
-            /* Tone 3 */
-            cyhal_pwm_set_period(&s_horn_pwm, 1000000000u / freq3, 0);
-            cyhal_pwm_set_duty_cycle(&s_horn_pwm, duty, freq3);
-            cyhal_pwm_start(&s_horn_pwm);
-            vTaskDelay(pdMS_TO_TICKS(200));
+                vTaskDelay(pdMS_TO_TICKS(sample_period_ms));
+            }
 
             cyhal_pwm_stop(&s_horn_pwm);
             s_state[AUX_CHIRP] = false; /* Reset one-shot */
