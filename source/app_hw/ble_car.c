@@ -18,6 +18,7 @@
 #include "task_car.h"
 #include "task_console.h"
 #include "channel_select.h"
+#include "task_aux.h"
 
 /* btstack headers */
 #include "wiced_bt_dev.h"
@@ -102,6 +103,9 @@ static wiced_bt_gatt_status_t gatt_car_callback(wiced_bt_gatt_evt_t event,
                 s_connected     = true;
                 s_notif_enabled = false;
                 task_print_info("[BLE-CAR] Controller connected (conn_id=%u)", s_conn_id);
+
+                /* Play connection chirp */
+                task_aux_set(AUX_CHIRP, true);
             }
             else
             {

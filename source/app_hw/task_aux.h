@@ -23,6 +23,7 @@ typedef enum {
     AUX_HORN        = 1,
     AUX_BRAKE_LIGHT = 2,
     AUX_REVERSE     = 3,
+    AUX_CHIRP       = 4,
 } aux_output_t;
 
 /** Initialize aux GPIO outputs (all off). */
