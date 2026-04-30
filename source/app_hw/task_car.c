@@ -105,6 +105,9 @@ static void dispatch_drive_packet(const rc_packet_t *pkt)
     bool brake_on = (mc.mode == MOTOR_BRAKE || mc.mode == MOTOR_REVERSE);
     task_aux_set(AUX_BRAKE_LIGHT, brake_on);
 
+    /* Backup beep on when reversing only */
+    task_aux_set(AUX_REVERSE, (mc.mode == MOTOR_REVERSE));
+
     if (q_motor != NULL) {
         xQueueSendToBack(q_motor, &mc, portMAX_DELAY);
     }
@@ -400,10 +403,11 @@ static BaseType_t cli_aux_status(char *buf, size_t len, const char *cmd)
 {
     (void)cmd;
     snprintf(buf, len,
-             "Headlights: %s\r\nHorn:       %s\r\nBrake light:%s\r\n",
+             "Headlights: %s\r\nHorn:       %s\r\nBrake light:%s\r\nReverse:    %s\r\n",
              task_aux_get(AUX_HEADLIGHTS)  ? "ON" : "OFF",
              task_aux_get(AUX_HORN)        ? "ON" : "OFF",
-             task_aux_get(AUX_BRAKE_LIGHT) ? "ON" : "OFF");
+             task_aux_get(AUX_BRAKE_LIGHT) ? "ON" : "OFF",
+             task_aux_get(AUX_REVERSE)     ? "ON" : "OFF");
     return pdFALSE;
 }
 
