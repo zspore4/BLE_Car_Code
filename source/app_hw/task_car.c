@@ -4,14 +4,14 @@
  *        motor/stepper/aux tasks, and handles ToF emergency braking.
  *
  * CLI commands registered here:
- *   car_status          — print BLE + drive state
- *   sim_drive <fwd|rev|brake|coast> <speed%>
- *   sim_steer <left|right|center> [steps]
- *   sim_aux   <horn|headlights|brake> <on|off>
- *   sim_ping            — simulate incoming ping
- *   send_telem          — manually push telemetry to controller
- *   car_aux <item> <on|off>
- *   aux_status          — show all aux output states
+ *   car_status              — print BLE + drive state
+ *   sim_ble_drive <mode> <spd> — sim incoming BLE drive packet
+ *   sim_ble_steer <mode> [deg] — sim incoming BLE steer packet
+ *   sim_ble_aux <item> <on|off> — sim incoming BLE aux packet
+ *   sim_ble_ping            — sim incoming BLE ping
+ *   send_telem              — push telem to controller
+ *   car_aux <item> <on|off> — direct hardware control
+ *   aux_status              — show all aux output states
  */
 
 #include "task_car.h"
@@ -54,22 +54,22 @@ static void dispatch_ping(void);
 
 /* CLI */
 static BaseType_t cli_car_status(char *buf, size_t len, const char *cmd);
-static BaseType_t cli_sim_drive(char *buf, size_t len, const char *cmd);
-static BaseType_t cli_sim_steer(char *buf, size_t len, const char *cmd);
-static BaseType_t cli_sim_aux(char *buf, size_t len, const char *cmd);
-static BaseType_t cli_sim_ping(char *buf, size_t len, const char *cmd);
+static BaseType_t cli_sim_ble_drive(char *buf, size_t len, const char *cmd);
+static BaseType_t cli_sim_ble_steer(char *buf, size_t len, const char *cmd);
+static BaseType_t cli_sim_ble_aux(char *buf, size_t len, const char *cmd);
+static BaseType_t cli_sim_ble_ping(char *buf, size_t len, const char *cmd);
 static BaseType_t cli_send_telem(char *buf, size_t len, const char *cmd);
 static BaseType_t cli_car_aux(char *buf, size_t len, const char *cmd);
 static BaseType_t cli_aux_status(char *buf, size_t len, const char *cmd);
 
-static const CLI_Command_Definition_t xCarStatus   = { "car_status",   "\r\ncar_status\r\n",                        cli_car_status,  0 };
-static const CLI_Command_Definition_t xSimDrive    = { "sim_drive",    "\r\nsim_drive <fwd|rev|brake|coast> <0-100>\r\n", cli_sim_drive, 2 };
-static const CLI_Command_Definition_t xSimSteer    = { "sim_steer",    "\r\nsim_steer <left|right|center> [angle_deg]\r\n",  cli_sim_steer, -1 };
-static const CLI_Command_Definition_t xSimAux      = { "sim_aux",      "\r\nsim_aux <horn|headlights|brake> <on|off>\r\n", cli_sim_aux, 2 };
-static const CLI_Command_Definition_t xSimPing     = { "sim_ping",     "\r\nsim_ping\r\n",                          cli_sim_ping,    0 };
-static const CLI_Command_Definition_t xSendTelem   = { "send_telem",   "\r\nsend_telem\r\n",                        cli_send_telem,  0 };
-static const CLI_Command_Definition_t xCarAux      = { "car_aux",      "\r\ncar_aux headlights|horn|brake|reverse|chirp|disc <on|off>\r\n",           cli_car_aux,     2 };
-static const CLI_Command_Definition_t xAuxStatus   = { "aux_status",   "\r\naux_status\r\n",                        cli_aux_status,  0 };
+static const CLI_Command_Definition_t xCarStatus   = { "car_status",     "\r\ncar_status: Print BLE connection and drive status\r\n",  cli_car_status,  0 };
+static const CLI_Command_Definition_t xAuxStatus   = { "aux_status",    "\r\naux_status: Show all auxiliary output states\r\n", cli_aux_status, 0 };
+static const CLI_Command_Definition_t xCarAux      = { "car_aux",       "\r\ncar_aux <headlights|horn|brake|reverse_beep|connect_chirp|disconnect_chirp> <on|off>\r\n", cli_car_aux, 2 };
+static const CLI_Command_Definition_t xSimDrive    = { "sim_ble_drive", "\r\nsim_ble_drive <fwd|rev|brake|coast> <0-100>\r\n", cli_sim_ble_drive, 2 };
+static const CLI_Command_Definition_t xSimSteer    = { "sim_ble_steer", "\r\nsim_ble_steer <left|right|center> [angle_deg]\r\n",  cli_sim_ble_steer, -1 };
+static const CLI_Command_Definition_t xSimAux      = { "sim_ble_aux",   "\r\nsim_ble_aux <headlights|horn|brake|reverse_beep|connect_chirp|disconnect_chirp> <on|off>\r\n", cli_sim_ble_aux, 2 };
+static const CLI_Command_Definition_t xSimPing     = { "sim_ble_ping",  "\r\nsim_ble_ping: Simulate incoming BLE ping packet\r\n", cli_sim_ble_ping, 0 };
+static const CLI_Command_Definition_t xSendTelem   = { "send_telem",     "\r\nsend_telem: Push status telemetry to controller\r\n", cli_send_telem,  0 };
 
 /*---------------------------------------------------------------------------*/
 /* Packet dispatch helpers                                                   */
@@ -141,13 +141,20 @@ static void dispatch_aux_packet(const rc_packet_t *pkt)
     static uint8_t s_last_aux_flags = 0xFF;
     bool headlights = (pkt->flags & AUX_FLAG_HEADLIGHTS) != 0;
     bool horn       = (pkt->flags & AUX_FLAG_HORN)       != 0;
+    bool brake      = (pkt->flags & AUX_FLAG_BRAKE_LIGHT) != 0;
+    bool chirp      = (pkt->flags & AUX_FLAG_CHIRP)      != 0;
+    bool disc       = (pkt->flags & AUX_FLAG_DISCONNECT_CHIRP) != 0;
 
     if (pkt->flags != s_last_aux_flags) {
-        task_print_info("[CAR] AUX headlights=%d horn=%d", headlights, horn);
+        task_print_info("[CAR] AUX packet: H=%d L=%d B=%d C=%d D=%d", 
+                        horn, headlights, brake, chirp, disc);
         s_last_aux_flags = pkt->flags;
     }
     task_aux_set(AUX_HEADLIGHTS, headlights);
     task_aux_set(AUX_HORN, horn);
+    task_aux_set(AUX_BRAKE_LIGHT, brake);
+    if (chirp) task_aux_set(AUX_CHIRP, true);
+    if (disc)  task_aux_set(AUX_DISCONNECT_CHIRP, true);
 }
 
 /*---------------------------------------------------------------------------*/
@@ -274,11 +281,16 @@ static BaseType_t cli_car_status(char *buf, size_t len, const char *cmd)
 }
 
 /*---------------------------------------------------------------------------*/
-static BaseType_t cli_sim_drive(char *buf, size_t len, const char *cmd)
+static BaseType_t cli_sim_ble_drive(char *buf, size_t len, const char *cmd)
 {
     BaseType_t l1, l2;
     const char *p1 = FreeRTOS_CLIGetParameter(cmd, 1, &l1);
     const char *p2 = FreeRTOS_CLIGetParameter(cmd, 2, &l2);
+
+    if (p1 == NULL || p2 == NULL) {
+        snprintf(buf, len, "Usage: sim_ble_drive <fwd|rev|brake|coast> <0-100>\r\n");
+        return pdFALSE;
+    }
 
     rc_packet_t pkt;
     memset(&pkt, 0, sizeof(pkt));
@@ -290,52 +302,60 @@ static BaseType_t cli_sim_drive(char *buf, size_t len, const char *cmd)
     else if (strncmp(p1, "brake", l1) == 0) pkt.flags = DRIVE_FLAG_BRAKE;
     else if (strncmp(p1, "coast", l1) == 0) pkt.flags = DRIVE_FLAG_COAST;
     else {
-        snprintf(buf, len, "Error: use fwd|rev|brake|coast\r\n");
+        snprintf(buf, len, "Error: Invalid mode. Use fwd|rev|brake|coast\r\n");
         return pdFALSE;
     }
 
-    task_print_info("[CAR-SIM] Simulating DRIVE packet");
+    task_print_info("[CAR-SIM] Simulating BLE DRIVE packet");
     dispatch_drive_packet(&pkt);
-    memset(buf, 0, len);
+    snprintf(buf, len, "BLE DRIVE packet simulated\r\n");
     return pdFALSE;
 }
 
 /*---------------------------------------------------------------------------*/
-static BaseType_t cli_sim_steer(char *buf, size_t len, const char *cmd)
+static BaseType_t cli_sim_ble_steer(char *buf, size_t len, const char *cmd)
 {
     BaseType_t l1, l2;
     const char *p1 = FreeRTOS_CLIGetParameter(cmd, 1, &l1);
     const char *p2 = FreeRTOS_CLIGetParameter(cmd, 2, &l2);
 
+    if (p1 == NULL) {
+        snprintf(buf, len, "Usage: sim_ble_steer <left|right|center> [angle_deg]\r\n");
+        return pdFALSE;
+    }
+
     rc_packet_t pkt;
     memset(&pkt, 0, sizeof(pkt));
     pkt.type = PKT_STEER;
 
-    /* data0 carries the signed angle (negative=left, positive=right), matching
-     * how dispatch_steer_packet() and the real BLE packets work. */
     int deg = (p2 != NULL) ? atoi(p2) : 45;
     int8_t angle;
     if      (strncmp(p1, "left",   l1) == 0) { pkt.flags = STEER_FLAG_LEFT;   angle = -(int8_t)deg; }
     else if (strncmp(p1, "right",  l1) == 0) { pkt.flags = STEER_FLAG_RIGHT;  angle =  (int8_t)deg; }
     else if (strncmp(p1, "center", l1) == 0) { pkt.flags = STEER_FLAG_CENTER; angle = 0; }
     else {
-        snprintf(buf, len, "Error: use left|right|center\r\n");
+        snprintf(buf, len, "Error: Invalid mode. Use left|right|center\r\n");
         return pdFALSE;
     }
     pkt.data0 = (uint8_t)angle;
 
-    task_print_info("[CAR-SIM] Simulating STEER packet");
+    task_print_info("[CAR-SIM] Simulating BLE STEER packet");
     dispatch_steer_packet(&pkt);
-    memset(buf, 0, len);
+    snprintf(buf, len, "BLE STEER packet simulated\r\n");
     return pdFALSE;
 }
 
 /*---------------------------------------------------------------------------*/
-static BaseType_t cli_sim_aux(char *buf, size_t len, const char *cmd)
+static BaseType_t cli_sim_ble_aux(char *buf, size_t len, const char *cmd)
 {
     BaseType_t l1, l2;
     const char *p1 = FreeRTOS_CLIGetParameter(cmd, 1, &l1);
     const char *p2 = FreeRTOS_CLIGetParameter(cmd, 2, &l2);
+
+    if (p1 == NULL || p2 == NULL) {
+        snprintf(buf, len, "Usage: sim_ble_aux <headlights|horn|brake|chirp|disc> <on|off>\r\n");
+        return pdFALSE;
+    }
 
     bool on = (strncmp(p2, "on", l2) == 0);
 
@@ -343,27 +363,38 @@ static BaseType_t cli_sim_aux(char *buf, size_t len, const char *cmd)
     memset(&pkt, 0, sizeof(pkt));
     pkt.type = PKT_AUX;
 
-    if      (strncmp(p1, "horn",       l1) == 0) pkt.flags = on ? AUX_FLAG_HORN       : 0;
-    else if (strncmp(p1, "headlights", l1) == 0) pkt.flags = on ? AUX_FLAG_HEADLIGHTS : 0;
-    else if (strncmp(p1, "brake",      l1) == 0) pkt.flags = on ? AUX_FLAG_BRAKE_LIGHT: 0;
-    else {
-        snprintf(buf, len, "Error: use horn|headlights|brake\r\n");
-        return pdFALSE;
-    }
+    if (strncmp(p1, "reverse_beep", l1) == 0) {
+        /* SPECIAL CASE: Reverse beep is actually triggered by a DRIVE packet with the reverse flag. */
+        pkt.type = PKT_DRIVE;
+        pkt.flags = on ? DRIVE_FLAG_REVERSE : DRIVE_FLAG_COAST;
+        pkt.data0 = on ? 10 : 0; /* Simulating a slow speed for beep */
+        task_print_info("[CAR-SIM] Simulating BLE DRIVE (Reverse) for beep");
+        dispatch_drive_packet(&pkt);
+    } else {
+        if      (strncmp(p1, "headlights",    l1) == 0) pkt.flags = on ? AUX_FLAG_HEADLIGHTS     : 0;
+        else if (strncmp(p1, "horn",          l1) == 0) pkt.flags = on ? AUX_FLAG_HORN            : 0;
+        else if (strncmp(p1, "brake",         l1) == 0) pkt.flags = on ? AUX_FLAG_BRAKE_LIGHT     : 0;
+        else if (strncmp(p1, "connect_chirp", l1) == 0) pkt.flags = on ? AUX_FLAG_CHIRP           : 0;
+        else if (strncmp(p1, "disconnect_chirp", l1) == 0) pkt.flags = on ? AUX_FLAG_DISCONNECT_CHIRP : 0;
+        else {
+            snprintf(buf, len, "Error: Invalid item. Use headlights|horn|brake|reverse_beep|connect_chirp|disconnect_chirp\r\n");
+            return pdFALSE;
+        }
 
-    task_print_info("[CAR-SIM] Simulating AUX packet");
-    dispatch_aux_packet(&pkt);
-    memset(buf, 0, len);
+        task_print_info("[CAR-SIM] Simulating BLE AUX packet");
+        dispatch_aux_packet(&pkt);
+    }
+    snprintf(buf, len, "BLE AUX packet simulated\r\n");
     return pdFALSE;
 }
 
 /*---------------------------------------------------------------------------*/
-static BaseType_t cli_sim_ping(char *buf, size_t len, const char *cmd)
+static BaseType_t cli_sim_ble_ping(char *buf, size_t len, const char *cmd)
 {
     (void)cmd;
-    task_print_info("[CAR-SIM] Simulating PING");
+    task_print_info("[CAR-SIM] Simulating BLE PING");
     dispatch_ping();
-    memset(buf, 0, len);
+    snprintf(buf, len, "BLE PING simulated (ACK sent to controller)\r\n");
     return pdFALSE;
 }
 
@@ -384,16 +415,22 @@ static BaseType_t cli_car_aux(char *buf, size_t len, const char *cmd)
     BaseType_t l1, l2;
     const char *p1 = FreeRTOS_CLIGetParameter(cmd, 1, &l1);
     const char *p2 = FreeRTOS_CLIGetParameter(cmd, 2, &l2);
+
+    if (p1 == NULL || p2 == NULL) {
+        snprintf(buf, len, "Usage: car_aux <item> <on|off>\r\n");
+        return pdFALSE;
+    }
+
     bool on = (strncmp(p2, "on", l2) == 0);
 
-    if      (strncmp(p1, "headlights", l1) == 0) task_aux_set(AUX_HEADLIGHTS, on);
-    else if (strncmp(p1, "horn",       l1) == 0) task_aux_set(AUX_HORN, on);
-    else if (strncmp(p1, "brake",      l1) == 0) task_aux_set(AUX_BRAKE_LIGHT, on);
-    else if (strncmp(p1, "reverse",    l1) == 0) task_aux_set(AUX_REVERSE, on);
-    else if (strncmp(p1, "chirp",      l1) == 0) task_aux_set(AUX_CHIRP, true);
-    else if (strncmp(p1, "disc",       l1) == 0) task_aux_set(AUX_DISCONNECT_CHIRP, true);
+    if      (strncmp(p1, "headlights",    l1) == 0) task_aux_set(AUX_HEADLIGHTS, on);
+    else if (strncmp(p1, "horn",          l1) == 0) task_aux_set(AUX_HORN, on);
+    else if (strncmp(p1, "brake",         l1) == 0) task_aux_set(AUX_BRAKE_LIGHT, on);
+    else if (strncmp(p1, "reverse_beep",  l1) == 0) task_aux_set(AUX_REVERSE, on);
+    else if (strncmp(p1, "connect_chirp", l1) == 0) task_aux_set(AUX_CHIRP, true);
+    else if (strncmp(p1, "disconnect_chirp", l1) == 0) task_aux_set(AUX_DISCONNECT_CHIRP, true);
     else {
-        snprintf(buf, len, "Error: use headlights|horn|brake|reverse|chirp|disc\r\n");
+        snprintf(buf, len, "Error: Invalid item. Use headlights|horn|brake|reverse_beep|connect_chirp|disconnect_chirp\r\n");
         return pdFALSE;
     }
 
@@ -422,14 +459,14 @@ void task_car_init(void)
     q_car_rx = xQueueCreate(8, sizeof(car_rx_packet_t));
     configASSERT(q_car_rx != NULL);
 
-    FreeRTOS_CLIRegisterCommand(&xCarStatus);
-    FreeRTOS_CLIRegisterCommand(&xSimDrive);
-    FreeRTOS_CLIRegisterCommand(&xSimSteer);
-    FreeRTOS_CLIRegisterCommand(&xSimAux);
-    FreeRTOS_CLIRegisterCommand(&xSimPing);
     FreeRTOS_CLIRegisterCommand(&xSendTelem);
+    FreeRTOS_CLIRegisterCommand(&xSimPing);
+    FreeRTOS_CLIRegisterCommand(&xSimAux);
+    FreeRTOS_CLIRegisterCommand(&xSimSteer);
+    FreeRTOS_CLIRegisterCommand(&xSimDrive);
     FreeRTOS_CLIRegisterCommand(&xCarAux);
     FreeRTOS_CLIRegisterCommand(&xAuxStatus);
+    FreeRTOS_CLIRegisterCommand(&xCarStatus);
 
     xTaskCreate(task_car,
                 "Task_Car",

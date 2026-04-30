@@ -46,7 +46,7 @@ TimerHandle_t blink_timer;
 static const CLI_Command_Definition_t xBlink =
     {
         "blink",                      /* command text */
-        "\r\nblink < on | off >\r\n", /* command help text */
+        "\r\nblink <on|off>\r\n",     /* command help text */
         cli_handler_blink,            /* The function to run. */
         1                             /* The user can enter 1 parameters */
 };

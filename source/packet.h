@@ -44,9 +44,11 @@ typedef enum {
 #define STEER_FLAG_CENTER   0x03
 
 /* ---- PKT_AUX flags (Byte 1) bitmask ---- */
-#define AUX_FLAG_HEADLIGHTS (1u << 0)
-#define AUX_FLAG_HORN       (1u << 1)
-#define AUX_FLAG_BRAKE_LIGHT (1u << 2)
+#define AUX_FLAG_HEADLIGHTS     (1u << 0)
+#define AUX_FLAG_HORN            (1u << 1)
+#define AUX_FLAG_BRAKE_LIGHT     (1u << 2)
+#define AUX_FLAG_CHIRP           (1u << 3)
+#define AUX_FLAG_DISCONNECT_CHIRP (1u << 4)
 
 /* ---- PKT_TELEMETRY sub-types (Byte 1) ---- */
 #define TELEM_TOF_WARNING   0x01

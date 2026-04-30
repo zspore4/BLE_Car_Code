@@ -115,7 +115,7 @@ static const CLI_Command_Definition_t xStepperHelp =
 static const CLI_Command_Definition_t xStepper =
 {
     "stepper",
-    "\r\nstepper:\r\n  Type 'stepper_help' for full usage.\r\n\r\n",
+    "\r\nstepper: Type 'stepper_help' for full usage.\r\n",
     cli_handler_stepper,
     -1
 };

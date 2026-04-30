@@ -57,7 +57,7 @@ static bool tof_sensor_available = false;
 static const CLI_Command_Definition_t xTof =
     {
         "tof",                      /* command text */
-        "\r\ntof <read_distance | reset>\r\n",         /* command help text */
+        "\r\ntof <read_distance|reset>\r\n",         /* command help text */
         cli_handler_tof,            /* The function to run. */
         1                           /* The user can enter 1 parameters */
 };

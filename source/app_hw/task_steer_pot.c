@@ -58,41 +58,17 @@ static int8_t  map_raw_to_angle(uint16_t raw);
 static void    servo_correct(int8_t current_angle, int8_t target_angle);
 
 /* CLI */
-static BaseType_t cli_steer_pot_status(char *buf, size_t len, const char *cmd);
-static BaseType_t cli_steer_pot_enable(char *buf, size_t len, const char *cmd);
-static BaseType_t cli_steer_pot_target(char *buf, size_t len, const char *cmd);
-static BaseType_t cli_steer_pot_raw(char *buf, size_t len, const char *cmd);
+static BaseType_t cli_steer(char *buf, size_t len, const char *cmd);
 
-static const CLI_Command_Definition_t xSteerPotStatus = {
-    "steer_pot_status",
-    "\r\nsteer_pot_status\r\n"
-    "  Print pot raw, percent, current angle, target angle.\r\n\r\n",
-    cli_steer_pot_status,
-    0
-};
-
-static const CLI_Command_Definition_t xSteerPotEnable = {
-    "steer_pot_enable",
-    "\r\nsteer_pot_enable <on|off>\r\n"
-    "  Enable or disable closed-loop servo corrections.\r\n\r\n",
-    cli_steer_pot_enable,
-    1
-};
-
-static const CLI_Command_Definition_t xSteerPotTarget = {
-    "steer_pot_target",
-    "\r\nsteer_pot_target <-90..90>\r\n"
-    "  Manually set the servo target angle (degrees).\r\n\r\n",
-    cli_steer_pot_target,
-    1
-};
-
-static const CLI_Command_Definition_t xSteerPotRaw = {
-    "steer_pot_raw",
-    "\r\nsteer_pot_raw\r\n"
-    "  Print raw ADC, mapped angle, target, and error right now.\r\n\r\n",
-    cli_steer_pot_raw,
-    0
+static const CLI_Command_Definition_t xSteer = {
+    "steer",
+    "\r\nsteer <status|enable|target|raw> [args]\r\n"
+    "  status: Print pot raw, angle, target, etc.\r\n"
+    "  enable <on|off>: Enable/disable servo corrections.\r\n"
+    "  target <angle>: Set target angle (-90..90).\r\n"
+    "  raw: Print detailed ADC/calibration data.\r\n",
+    cli_steer,
+    -1
 };
 
 /*---------------------------------------------------------------------------*/
@@ -119,10 +95,7 @@ void task_steer_pot_init(void)
         &adc_channel_config);
     CY_ASSERT(CY_RSLT_SUCCESS == rslt);
 
-    FreeRTOS_CLIRegisterCommand(&xSteerPotStatus);
-    FreeRTOS_CLIRegisterCommand(&xSteerPotEnable);
-    FreeRTOS_CLIRegisterCommand(&xSteerPotTarget);
-    FreeRTOS_CLIRegisterCommand(&xSteerPotRaw);
+    FreeRTOS_CLIRegisterCommand(&xSteer);
 
     xTaskCreate(
         task_steer_pot,
@@ -321,87 +294,60 @@ bool steer_pot_at_max(void)
 /*---------------------------------------------------------------------------*/
 /* CLI handlers                                                              */
 /*---------------------------------------------------------------------------*/
-static BaseType_t cli_steer_pot_status(char *buf, size_t len, const char *cmd)
+static BaseType_t cli_steer(char *buf, size_t len, const char *cmd)
 {
-    (void)cmd;
-    snprintf(buf, len,
-             "raw=%u  angle=%d deg  target=%d deg  pct=%u%%  servo=%s\r\n",
-             (unsigned)s_raw,
-             (int)s_angle,
-             (int)s_target_angle,
-             (unsigned)s_percent,
-             s_limits_enabled ? "ON" : "OFF");
-    return pdFALSE;
-}
-
-static BaseType_t cli_steer_pot_enable(char *buf, size_t len, const char *cmd)
-{
-    BaseType_t l1;
+    BaseType_t l1, l2;
     const char *p1 = FreeRTOS_CLIGetParameter(cmd, 1, &l1);
+    const char *p2 = FreeRTOS_CLIGetParameter(cmd, 2, &l2);
+
     if (p1 == NULL) {
-        snprintf(buf, len, "Usage: steer_pot_enable <on|off>\r\n");
+        snprintf(buf, len, "Usage: steer <status|enable|target|raw> [args]\r\n");
         return pdFALSE;
     }
 
-    if (strncmp(p1, "on", (size_t)l1) == 0) {
-        s_limits_enabled = true;
-        snprintf(buf, len, "Servo loop ENABLED\r\n");
-    } else if (strncmp(p1, "off", (size_t)l1) == 0) {
-        s_limits_enabled = false;
-        snprintf(buf, len, "Servo loop DISABLED\r\n");
+    if (strncmp(p1, "status", l1) == 0) {
+        snprintf(buf, len,
+                 "raw=%u  angle=%d deg  target=%d deg  pct=%u%%  servo=%s\r\n",
+                 (unsigned)s_raw, (int)s_angle, (int)s_target_angle, (unsigned)s_percent,
+                 s_limits_enabled ? "ON" : "OFF");
+    } else if (strncmp(p1, "enable", l1) == 0) {
+        if (p2 == NULL) {
+            snprintf(buf, len, "Usage: steer enable <on|off>\r\n");
+        } else if (strncmp(p2, "on", l2) == 0) {
+            s_limits_enabled = true;
+            snprintf(buf, len, "Servo loop ENABLED\r\n");
+        } else if (strncmp(p2, "off", l2) == 0) {
+            s_limits_enabled = false;
+            snprintf(buf, len, "Servo loop DISABLED\r\n");
+        } else {
+            snprintf(buf, len, "Usage: steer enable <on|off>\r\n");
+        }
+    } else if (strncmp(p1, "target", l1) == 0) {
+        if (p2 == NULL) {
+            snprintf(buf, len, "Usage: steer target <angle>\r\n");
+        } else {
+            char tmp[8];
+            if (l2 >= (BaseType_t)sizeof(tmp)) {
+                snprintf(buf, len, "Error: value out of range\r\n");
+            } else {
+                memcpy(tmp, p2, (size_t)l2);
+                tmp[l2] = '\0';
+                steer_pot_set_target_angle((int8_t)atoi(tmp));
+                snprintf(buf, len, "Target angle set to %d deg\r\n", (int)s_target_angle);
+            }
+        }
+    } else if (strncmp(p1, "raw", l1) == 0) {
+        uint16_t raw   = cyhal_adc_read_u16(&adc_pot_channel);
+        int8_t   angle = map_raw_to_angle(raw);
+        int16_t  err   = (int16_t)s_target_angle - (int16_t)angle;
+        snprintf(buf, len,
+                 "raw=%u  angle=%d deg  target=%d deg  err=%d\r\n"
+                 "calibration: LEFT=%u  RIGHT=%u\r\n",
+                 (unsigned)raw, (int)angle, (int)s_target_angle, (int)err,
+                 (unsigned)STEER_POT_LEFT_RAW, (unsigned)STEER_POT_RIGHT_RAW);
     } else {
-        snprintf(buf, len, "Usage: steer_pot_enable <on|off>\r\n");
+        snprintf(buf, len, "Error: Invalid option. Use status|enable|target|raw\r\n");
     }
 
-    return pdFALSE;
-}
-
-static BaseType_t cli_steer_pot_target(char *buf, size_t len, const char *cmd)
-{
-    BaseType_t l1;
-    const char *p1 = FreeRTOS_CLIGetParameter(cmd, 1, &l1);
-    if (p1 == NULL) {
-        snprintf(buf, len, "Usage: steer_pot_target <-90..90>\r\n");
-        return pdFALSE;
-    }
-
-    /* Parse signed integer */
-    char tmp[8];
-    if (l1 >= (BaseType_t)sizeof(tmp)) {
-        snprintf(buf, len, "Error: value out of range\r\n");
-        return pdFALSE;
-    }
-    memcpy(tmp, p1, (size_t)l1);
-    tmp[l1] = '\0';
-
-    int angle = atoi(tmp);
-    steer_pot_set_target_angle((int8_t)angle);
-
-    snprintf(buf, len, "Target angle set to %d deg\r\n", (int)s_target_angle);
-    return pdFALSE;
-}
-
-/*---------------------------------------------------------------------------*/
-static BaseType_t cli_steer_pot_raw(char *buf, size_t len, const char *cmd)
-{
-    (void)cmd;
-
-    /* Take a fresh reading right now (not the cached s_raw) */
-    uint16_t raw   = cyhal_adc_read_u16(&adc_pot_channel);
-    int8_t   angle = map_raw_to_angle(raw);
-    int16_t  err   = (int16_t)s_target_angle - (int16_t)angle;
-
-    snprintf(buf, len,
-             "raw=%u  angle=%d deg  target=%d deg  err=%d\r\n"
-             "calibration: LEFT=%u  RIGHT=%u\r\n"
-             "(raw should be %u at full-left, %u at full-right)\r\n",
-             (unsigned)raw,
-             (int)angle,
-             (int)s_target_angle,
-             (int)err,
-             (unsigned)STEER_POT_LEFT_RAW,
-             (unsigned)STEER_POT_RIGHT_RAW,
-             (unsigned)STEER_POT_LEFT_RAW,
-             (unsigned)STEER_POT_RIGHT_RAW);
     return pdFALSE;
 }
