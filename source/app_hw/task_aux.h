@@ -15,8 +15,8 @@
 #define PIN_AUX_BRAKE_LIGHT  P9_3
 
 /* Horn PWM settings */
-#define HORN_PWM_FREQ_HZ     500u
-#define HORN_PWM_DUTY_PCT    20u
+#define HORN_PWM_FREQ_HZ     400u
+#define HORN_PWM_DUTY_PCT    50u
 
 typedef enum {
     AUX_HEADLIGHTS  = 0,
