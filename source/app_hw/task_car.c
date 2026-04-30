@@ -68,7 +68,7 @@ static const CLI_Command_Definition_t xSimSteer    = { "sim_steer",    "\r\nsim_
 static const CLI_Command_Definition_t xSimAux      = { "sim_aux",      "\r\nsim_aux <horn|headlights|brake> <on|off>\r\n", cli_sim_aux, 2 };
 static const CLI_Command_Definition_t xSimPing     = { "sim_ping",     "\r\nsim_ping\r\n",                          cli_sim_ping,    0 };
 static const CLI_Command_Definition_t xSendTelem   = { "send_telem",   "\r\nsend_telem\r\n",                        cli_send_telem,  0 };
-static const CLI_Command_Definition_t xCarAux      = { "car_aux",      "\r\ncar_aux <item> <on|off>\r\n",           cli_car_aux,     2 };
+static const CLI_Command_Definition_t xCarAux      = { "car_aux",      "\r\ncar_aux headlights|horn|brake|reverse|chirp|disc <on|off>\r\n",           cli_car_aux,     2 };
 static const CLI_Command_Definition_t xAuxStatus   = { "aux_status",   "\r\naux_status\r\n",                        cli_aux_status,  0 };
 
 /*---------------------------------------------------------------------------*/
@@ -389,8 +389,11 @@ static BaseType_t cli_car_aux(char *buf, size_t len, const char *cmd)
     if      (strncmp(p1, "headlights", l1) == 0) task_aux_set(AUX_HEADLIGHTS, on);
     else if (strncmp(p1, "horn",       l1) == 0) task_aux_set(AUX_HORN, on);
     else if (strncmp(p1, "brake",      l1) == 0) task_aux_set(AUX_BRAKE_LIGHT, on);
+    else if (strncmp(p1, "reverse",    l1) == 0) task_aux_set(AUX_REVERSE, on);
+    else if (strncmp(p1, "chirp",      l1) == 0) task_aux_set(AUX_CHIRP, true);
+    else if (strncmp(p1, "disc",       l1) == 0) task_aux_set(AUX_DISCONNECT_CHIRP, true);
     else {
-        snprintf(buf, len, "Error: use headlights|horn|brake\r\n");
+        snprintf(buf, len, "Error: use headlights|horn|brake|reverse|chirp|disc\r\n");
         return pdFALSE;
     }
 
