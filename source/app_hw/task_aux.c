@@ -123,11 +123,11 @@ static void task_aux_worker(void *param)
 /*---------------------------------------------------------------------------*/
 void task_aux_init(void)
 {
-    /* Headlights and Brake light */
+    /* Headlights and Brake light (Active-Low) */
     cyhal_gpio_configure(PIN_AUX_HEADLIGHTS,  CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
-    cyhal_gpio_write(PIN_AUX_HEADLIGHTS, 0);
+    cyhal_gpio_write(PIN_AUX_HEADLIGHTS, 1); /* Start OFF */
     cyhal_gpio_configure(PIN_AUX_BRAKE_LIGHT, CYHAL_GPIO_DIR_OUTPUT, CYHAL_GPIO_DRIVE_STRONG);
-    cyhal_gpio_write(PIN_AUX_BRAKE_LIGHT, 0);
+    cyhal_gpio_write(PIN_AUX_BRAKE_LIGHT, 1); /* Start OFF */
 
     /* Horn PWM */
     cy_rslt_t rslt = cyhal_pwm_init(&s_horn_pwm, PIN_AUX_HORN, NULL);
@@ -160,11 +160,11 @@ void task_aux_set(aux_output_t output, bool on)
     }
     s_state[(int)output] = on;
 
-    /* GPIO outputs */
+    /* GPIO outputs (Inverted logic: on=0, off=1) */
     if (output == AUX_HEADLIGHTS) {
-        cyhal_gpio_write(PIN_AUX_HEADLIGHTS, on ? 1u : 0u);
+        cyhal_gpio_write(PIN_AUX_HEADLIGHTS, on ? 0u : 1u);
     } else if (output == AUX_BRAKE_LIGHT) {
-        cyhal_gpio_write(PIN_AUX_BRAKE_LIGHT, on ? 1u : 0u);
+        cyhal_gpio_write(PIN_AUX_BRAKE_LIGHT, on ? 0u : 1u);
     }
     
     if (output != AUX_CHIRP && output != AUX_DISCONNECT_CHIRP) {
